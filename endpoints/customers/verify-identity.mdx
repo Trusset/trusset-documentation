@@ -60,6 +60,18 @@ An ERC-3643 plan also carries `trexVersion`: `4` for a T-REX 4 register with ONC
   On a register of your own, data to derive the hash from when `kycHash` is omitted: the keccak256 of its JSON serialisation, with no salt. With neither field, the hash is a random 32-byte value over no personal data, so it changes on every call. See the warning below before you send anything here.
 </ParamField>
 
+<ParamField body="manifest" type="object">
+  Instance ID register only. The customer's 3.1.0 proof bundle `manifest.json`, parsed, without proof bytes. Send it with `header` and `headerSignature` to register the bundle itself. See [Verify with a proof bundle](#verify-with-a-proof-bundle).
+</ParamField>
+
+<ParamField body="header" type="object">
+  Instance ID register only. The bundle's `header.json`, parsed.
+</ParamField>
+
+<ParamField body="headerSignature" type="string">
+  Instance ID register only. The bundle's `header.sig` as `0x` followed by 128 lowercase hex characters.
+</ParamField>
+
 <ParamField body="claimSignatures" type="array">
   ERC-3643 only. The signatures from the `SIGN_CLAIMS` phase, as `[{ walletAddress, signature }]`. An entry may add `claimType`, such as `KYC`.
 
@@ -157,7 +169,7 @@ An ERC-3643 plan also carries `trexVersion`: `4` for a T-REX 4 register with ONC
 
 Call once without `txHash` and send `transaction` from a wallet your instance ID register trusts as an attester. Then send the same body again with `txHash` added.
 
-The transaction calls `attest` on the identity hub. The hub writes the attestation under the address that sends it, so a wallet can only ever attest in its own name. The attestation carries the `kycHash` as its root, the investor class, both expiries and the predicate bits: `KYC_DONE` and `RESIDENCY_ON_FILE`, plus `EEA_RESIDENT` when `country` is in the EEA. Names, the country itself and other personal data are not written. See [Predicates](/endpoints/customers/introduction#predicates).
+The transaction calls `attest` on the identity hub. The hub writes the attestation under the address that sends it, so a wallet can only ever attest in its own name. Without a proof bundle, the attestation carries the `kycHash` as its root, the investor class, both expiries and the predicate bits: `KYC_DONE` and `RESIDENCY_ON_FILE`, plus `EEA_RESIDENT` when `country` is in the EEA. Names, the country itself and other personal data are not written. See [Predicates](/endpoints/customers/introduction#predicates).
 
 The endpoint answers `updateIdentity` when the register already reports an identity for the wallet that is not revoked, expired ones included, and `verifyIdentity` otherwise. Both build the same `attest`. An update keeps the other predicate bits, such as `AML_CLEAR`, of the attestation it replaces: the one `signerAddress` already holds about the wallet, or with `signerAddress` omitted, the one the register resolves. `EEA_RESIDENT` is always set again from `country`. When `signerAddress` holds no attestation about the wallet and is not the attester the register resolves, it writes a new attestation of its own and nothing is carried over. If the register cannot be read, the endpoint answers `verifyIdentity`.
 
@@ -168,6 +180,14 @@ Before handing out calldata, the API checks the register:
 - It refuses with `501 IDENTITY_HUB_NOT_CONFIGURED` when the identity hub is not deployed on your instance's network.
 
 The confirm leg decodes the `Attested` event the hub emitted for the wallet. It refuses with `403 UNTRUSTED_ATTESTER` when the signing wallet is not a trusted attester of your register, and with `409 NOT_VERIFIED_ON_REGISTER` when the register still does not resolve the wallet as verified afterwards, for example because it does not accept `KYC_DONE` from that attester.
+
+### Verify with a proof bundle
+
+Send `manifest`, `header` and `headerSignature` with `kycHash` set to the bundle root. The API checks the bundle as [Attest Proofs](/endpoints/customers/attest-proofs) does: the operator signature, the hub and attester in the header, the wallet, freshness, and no personal data or proof bytes in the manifest. It then registers what the bundle attests: `KYC_DONE` and the predicate of every attestable leaf, the bundle's investor class and its soft and hard expiry. `country` is still required for the customer record but sets no predicate. `softExpiryDays` and `hardExpiryDays` are not used, and `warnings` carries `EXPIRY_FROM_BUNDLE` when you send them. A later Attest Proofs on the same root keeps the same predicates.
+
+The calldata leg answers `SIGN_TRANSACTIONS` with one step whose `signer` is the bundle attester, so sign with that wallet. An attestation the attester already holds for the wallet keeps its process predicates (`AML_CLEAR`, `SANCTIONS_CLEAR`, `PEP_CLEAR`, `NOT_US_PERSON`, `CONTRACT_HOLDER`) and, on the same root, the predicates the bundle also attests. Every other predicate is dropped, and `warnings` names them in `{ code: 'PREDICATES_REMOVED', walletAddress, attester, predicates, message }`. The issuer app asks before signing such a plan.
+
+The bundle checks answer the codes of [Inspect Manifest](/endpoints/customers/inspect-manifest), for example `ATTESTER_NOT_TRUSTED` or `ATTESTER_MISMATCH`. A suspended attestation is refused with `409 IDENTITY_SUSPENDED`.
 
 ## Verify on a Trusset-compatible register of your own
 
@@ -616,6 +636,10 @@ const confirmed = await post('/verify', { ...request, txHash: hashes[plan.confir
 | `INVALID_INVESTOR_TYPE` | `400` | `investorType` names neither a preset nor one of your verification profiles, or is not a string. The message lists the accepted values. Also a disabled profile, on the build call, for a wallet whose customer is not already under it |
 | `COUNTRY_BLOCKED` | `403` | `country` is blocked on the verification profile named after `investorType` |
 | `INVALID_EXPIRY` | `400` | Instance ID register: an expiry lies in the past, or the soft expiry is not earlier than the hard expiry |
+| `HASH_MISMATCH` | `400` | Instance ID register with a proof bundle: `kycHash` is not the bundle root |
+| `INVESTOR_CLASS_MISMATCH` | `400` | Instance ID register with a proof bundle: `investorType` does not map to the bundle's investor class |
+| `BUNDLE_VERSION_UNSUPPORTED` | `400` | Instance ID register: `manifest`, `header` or `headerSignature` was sent without a 3.1.0 manifest |
+| `INVALID_SIGNER` | `400` | Instance ID register with a proof bundle: `signerAddress` is not a valid address |
 | `KYC_HASH_REQUIRED` | `400` | Instance ID register: the request carries `kycData`, or the calldata leg carries no `kycHash`. Send your bundle root or your own salted commitment |
 | `INVALID_KYC_HASH` | `400` | Instance ID register: `kycHash` is all zeros |
 | `INSTANCE_REGISTER_REQUIRED` | `409` | Your instance is in Trusset mode and has not created its instance ID register yet |
