@@ -1,0 +1,90 @@
+---
+title: 'Credit History'
+description: 'Loan history, credit indicators and a reference score for one customer, on your instance or across the Trusset network'
+---
+
+Credit history gives you what you need to assess a customer's creditworthiness yourself: every loan the customer took on external securities lending v2 markets, the indicators banks build scores from, and a transparent reference score with its factors and reasons. It is read only. It decides nothing, approves nothing and gates nothing on the platform.
+
+Read it with [Get Credit Profile](/endpoints/customers/get-credit-profile), or open the Credit score tab on a customer in the Issuer Portal.
+
+<Note>
+  The reference score is a published, rule-based method, not a model fitted to default data, and it is not calibrated to default rates. Use the indicators and factor points as inputs to your own assessment. Where your credit decision rests on automated processing, the explanation, human review and notice duties toward the customer stay with you as the lender.
+</Note>
+
+## What counts as a loan
+
+On your own instance, a loan counts when it was borrowed on an external securities lending v2 market of the instance from one of the customer's wallets (primary or linked), or when it is attributed to the customer through `clientReference`. A loan from one of the customer's wallets that is attributed to a different customer is left out, and so is a loan on which the customer is only the payee.
+
+Loans are read from the lending index. It carries each loan's maturity after extensions, the market due floor, the grace period, every realization and the loss a realization left after recoveries. The index answer is used only when it reports no indexing errors and is no more than five minutes behind the chain. Open loans are also read live from their market, for their debt and health factor. If that read fails, their health counts as unknown.
+
+The effective due date is the later of the loan's due date and the market due floor. For a loan that has ended, only a floor raised before it ended counts, and the grace period is the one stamped on the loan or, when there is none, the market's grace in force when it ended.
+
+A loan the index does not have is read from the platform's records. Records cannot confirm a lateness, a due date that was never read, or a realization loss. The score is withheld (`INCOMPLETE`) whenever the profile depends on such a record, or when the index cannot be read, is behind, is behind a recorded loan, or returns more records than one read covers. A missing loss or lateness never turns into a better score.
+
+The profile covers the last 60 months. Adverse events (lateness, realizations, losses) older than 36 months no longer count. Another lender's loan with such an event is not shared at all.
+
+## The cross-instance credit index
+
+By default a profile covers your own instance. Switching on **Cross-instance credit history** on a customer in the Issuer Portal enrols that customer in the credit index, and the profile then also covers the loans other lenders hold with the same wallet.
+
+| Rule | |
+|---|---|
+| Who can enrol | A customer verified on your instance, with at least one wallet, on an account with Lending Services. The switch is in the Issuer Portal only; the API reads. |
+| Legal basis | Enrolling records your confirmation of the current attestation: that you have a legal basis (`CONSENT` or `LEGITIMATE_INTEREST`) to share the credit history of the listed wallets and to consult other lenders', and that you informed the customer. |
+| Which wallets | The wallets the customer holds when you confirm. A wallet linked later is indexed only after you confirm again. A wallet removed from the customer leaves the index. |
+| Give to get | Another lender's loans appear only when both sides enrolled a customer with the same wallet. |
+| What another lender sees | Only the loans borrowed by the wallet you share, never your loans on the customer's other wallets or loans booked to the customer by client reference. |
+| Environment | Development instances only see development instances, production only production. Networks within the same environment are combined. |
+| What is shared | Wallet addresses and loan figures: dates to the day, currency, amounts, outcome, days past due, realizations and unrecovered losses. |
+| What is never shared | Names, KYC data, customer records, which lender or instance a loan is with, market addresses, loan IDs, transactions, live health factors and recoveries. |
+| Withdrawal | Switching off removes the customer from the index at once. Archiving a customer withdraws it as well. |
+| Audit | Every enrolment and withdrawal is recorded with the wallets it covered. A network read is recorded before its data is returned, and the lender whose loans were shared sees the share on its customer's activity, without who read it. |
+
+## The reference score
+
+The score runs from 300 to 900. Six factors each give a share between 0 and 1, weighted as follows:
+
+| Factor | Weight | Measures |
+|---|---|---|
+| Repayment record | 35% | Whether loans were repaid by their due date, after it, or went unpaid at maturity |
+| Collateral discipline | 20% | Realizations after a loan fell below its liquidation threshold |
+| Credit losses | 15% | Realizations that left a loss the collateral did not cover |
+| Current standing | 10% | Days past due and the health factor of open loans |
+| History depth | 12% | Months since the first loan and loans repaid in full |
+| Recent borrowing | 8% | Loans opened in the last 90 days |
+
+`score = 300 + 600 x (sum of weight x share)`, rounded.
+
+Good evidence and adverse evidence count differently:
+
+- Good evidence from a loan counts in proportion to how long the loan ran up to its due date, in full from 30 days, and to its size against the largest loan in the same currency. Good evidence from loans in the same 30-day period adds up to at most one unit. Many small or short loans therefore do not buy a score.
+- Adverse evidence always counts in full. A repayment after the due date counts against the score even inside the grace period.
+- Every loan counts with a weight that halves every 24 months.
+
+Repayment record, collateral discipline and credit losses are credibility weighted: `share = (weighted sum + 2 x 0.5) / (weighted count + 2)`. A customer with one repaid loan therefore sits near the middle, and the score spreads out as evidence builds up.
+
+Some events cap the score whatever the factors say:
+
+| Cap | Limit |
+|---|---|
+| A realization left an unrecovered loss in the last 36 months | 539 |
+| An open loan is 90 or more days past due | 539 |
+| A loan went unpaid at maturity in the last 24 months | 619 |
+| An open loan is 30 to 89 days past due | 619 |
+| A loan was repaid 90 or more days late in the last 24 months | 619 |
+
+| Band | Score |
+|---|---|
+| A | 780 to 900 |
+| B | 700 to 779 |
+| C | 620 to 699 |
+| D | 540 to 619 |
+| E | 300 to 539 |
+
+`confidence` is `HIGH` with at least six effective repayment outcomes over at least 24 months, `MEDIUM` with three over 12 months, and `LOW` below that. Effective outcomes are `factors[repayment].detail.effectiveOutcomes`: good repayments count as their evidence units above, adverse ones count one each.
+
+No score is given when a source could not be read in full (`INCOMPLETE`), when there is no loan in the window (`NO_HISTORY`), or when there is no repayment outcome yet and the oldest loan is under three months old (`INSUFFICIENT_HISTORY`). Without a score, `raw`, `cap` and the factors' `subScore` and `points` are `null`, and no reasons are given. The indicators are returned in every case.
+
+## Building your own score
+
+Every figure behind the reference score is in the response: the indicators, each factor's share and points, and every loan with its outcome. Recompute the score with your own weights from `factors[].subScore`, or build your own model from `indicators` and `loans`. The model and its parameters are returned under `model` with a version, so a stored profile can be reproduced.
