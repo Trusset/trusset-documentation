@@ -32,7 +32,7 @@ Every request authenticates with an instance API key in the `X-API-Key` header. 
 | `/kyc-sources` | The verifiers you accept sealed KYC records from |
 | `/kyc-records` | Your record key and the sealed KYC records your sources delivered |
 
-Customer records need the `customers` service. Everything under `/identity`, `/onboarding`, `/id-links`, `/verification-profiles`, `/eligibility`, `/disclosure-requests`, `/kyc-sources` and `/kyc-records` needs `identity`.
+Every path here needs only the `customers` service, which every instance has: customer records, credit profiles, identity verification, the pending queue, ID links, verification profiles, eligibility, disclosure requests and sealed KYC records. The `identity` service is needed for one thing only, the persistent verification service on verify.trusset.org: publishing it in the Issuer Portal, its public listing and its checkout. See [Persistent verification service](#persistent-verification-service).
 
 ## Which register you write to
 
@@ -120,13 +120,15 @@ Bits 12 to 63 belong to the same public table and are not assigned yet. Bits 64 
 
 ### Profile gates
 
-A [verification profile](/endpoints/customers/list-verification-profiles) is put on your register in the Issuer Portal, under Customers, Configure, with a transaction your admin wallet signs. The register then creates the profile's gate, and the profile reads back with `onChainProfileId` and `gateAddress`.
+A [verification profile](/endpoints/customers/list-verification-profiles) is put on your register in the Issuer Portal, under Settings, Identity, Investor Profiles, with a transaction your admin wallet signs. The register then creates the profile's gate, and the profile reads back with `onChainProfileId` and `gateAddress`.
 
 | Rule on chain | Taken from the profile |
 |---|---|
-| Required predicates | `KYC_DONE`, plus `RESIDENCY_ON_FILE` when the profile requires a proof of residence |
+| Required predicates | `KYC_DONE`, plus `RESIDENCY_ON_FILE` when the profile requires a proof of residence, plus every predicate in its `requiredProofs` |
 | Minimum investor class | `2` when the profile is limited to professional clients |
 | Maximum attestation age | `reverifyDays` |
+
+Every profile read carries these rules in `requirements`, so you see what its gate enforces before it is on chain. Adding a proof to `requiredProofs` changes the gate's rules: a profile already on chain then needs one `updateProfile` transaction, signed the same way.
 
 A profile's blocked countries stay off chain, because no country is on chain to check. Trusset keeps enforcing them on every onboarding path, as before.
 
@@ -199,6 +201,16 @@ On the instance ID register a row can reach the chain in two ways. By default yo
 </Steps>
 
 The attestation is written under your attester's address, with the issue time your attester signed, so a late claim never looks fresher than it is. A claim lapses at its `deadline`, 30 days after the batch was built, and any later write by your attester about the same wallet, such as the issuer batch for that row, voids it. Dismissing the row returns the hub's `invalidate` for the wallet, which voids the claim without writing an attestation. See [Dismiss Pending Verification](/endpoints/customers/dismiss-pending-verification).
+
+### Persistent verification service
+
+Your instance can publish a standing verification page on verify.trusset.org. Any wallet holder can open it, pay its fee and pass KYC, and the approval waits in the pending queue for your signature, like an ID link. It is the only part of Customers that needs the `identity` service.
+
+- Publishing the page, changing it and checking a slug need the `identity` service. Without it the Issuer Portal answers `403 SERVICE_NOT_APPROVED`. Reading the page and unpublishing it stay open, so you can always take it down, and the read carries `entitled`, whether your account has the service.
+- Publishing needs a verified issuer wallet (`412 WALLET_NOT_REGISTERED`) and your instance's identity register, the instance ID register or a bound ERC-3643 register (`412 INSTANCE_REGISTER_REQUIRED`), because every approval is signed onto that register.
+- The public listing and the page itself leave out a service whose issuer has no `identity` service, whose account is suspended, whose instance is archived or has no identity register. When Trusset removes the `identity` service from your account, every published page of your instances is unpublished.
+
+The page is published in the Issuer Portal under Settings, Verification. These are Issuer Portal actions, not API key routes.
 
 ## Eligibility registers
 
@@ -495,7 +507,7 @@ Every request made with an API key counts against 200 requests per minute for th
 
 The routes under `/onboarding` have two budgets per instance and minute: 240 reads and 120 for every other call. Two more budgets of 120 requests per minute per instance apply. The admission and removal writes under `/eligibility` share one with [Get Wallet Eligibility](/endpoints/customers/get-wallet-eligibility). [Get ID Link](/endpoints/customers/get-id-link), [Issue Sumsub Token](/endpoints/customers/issue-sumsub-token), [Bind Link Wallet](/endpoints/customers/bind-link-wallet) and [Recheck Link Review](/endpoints/customers/recheck-link-review) share the other. Both answer `429 RATE_LIMIT_EXCEEDED` with a `Retry-After` header.
 
-The sealed KYC routes have four budgets per instance and minute: 240 reads and 120 writes under `/kyc-records`, and 120 reads and 20 writes under `/kyc-sources`. They answer `429 RATE_LIMIT_EXCEEDED` with a `Retry-After` header as well. No other Customers route has a tighter limit.
+The sealed KYC routes have four budgets per instance and minute: 240 reads and 120 writes under `/kyc-records`, and 120 reads and 20 writes under `/kyc-sources`. [List Verification Profiles](/endpoints/customers/list-verification-profiles) has a budget of 60 requests per minute per instance. They answer `429 RATE_LIMIT_EXCEEDED` with a `Retry-After` header as well. No other Customers route has a tighter limit.
 
 ## Credits
 

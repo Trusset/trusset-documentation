@@ -31,6 +31,16 @@ That lets a hosted [ID Link](/endpoints/customers/create-id-link) be issued agai
       </Expandable>
     </ResponseField>
     <ResponseField name="blockedCountries" type="string[]">Countries the profile refuses, as ISO 3166-1 alpha-3 codes, sorted. Empty when none are blocked.</ResponseField>
+    <ResponseField name="requiredProofs" type="string[]">The hub predicates a customer must hold under this profile on top of `KYC_DONE`, in predicate bit order. Empty when the profile asks for none, which is how the presets start. See [Required proofs](#required-proofs).</ResponseField>
+    <ResponseField name="requirements" type="object">
+      What a wallet must hold to meet the profile, the same rules its [profile gate](#profile-gates) enforces.
+      <Expandable>
+        <ResponseField name="requiredPredicates" type="string[]">`KYC_DONE`, plus `RESIDENCY_ON_FILE` when the profile requires a proof of residence, plus `requiredProofs`, without duplicates and in predicate bit order.</ResponseField>
+        <ResponseField name="minClass" type="integer">The lowest investor class admitted: `2` when `professionalOnly` is `true`, otherwise `0`.</ResponseField>
+        <ResponseField name="maxAgeDays" type="integer">The oldest attestation admitted, in days, from `reverifyDays`, or `null` for no limit.</ResponseField>
+        <ResponseField name="investorClass" type="integer">The investor class a customer receives under the profile, the same as `onChainInvestorType`.</ResponseField>
+      </Expandable>
+    </ResponseField>
     <ResponseField name="isPreset" type="boolean">Whether this is a Trusset preset rather than one your instance defined.</ResponseField>
     <ResponseField name="enabled" type="boolean">Whether the profile takes new links, new customer records and new wallets. A disabled profile keeps its records: customers already under it can be updated and verified again.</ResponseField>
     <ResponseField name="entityType" type="string">Who the profile admits: `INDIVIDUAL` for natural persons (KYC) or `COMPANY` for legal entities (KYB). See [Who a profile admits](#who-a-profile-admits).</ResponseField>
@@ -93,18 +103,18 @@ That lets a hosted [ID Link](/endpoints/customers/create-id-link) be issued agai
 
 ## Profile gates
 
-On an instance that keeps its customers on its instance ID register, a profile does not take an eligibility register. It is put on the register instead, in the Issuer Portal under Customers, Configure, with a transaction your register admin wallet signs. The register then creates the profile's gate, and `onChainProfileId` and `gateAddress` are filled. The gate answers `isVerified(address)` for that profile only, from the attestations the register trusts, so a wallet is eligible as soon as its attestation meets the rules. Nothing is admitted or removed per wallet.
+On an instance that keeps its customers on its instance ID register, a profile does not take an eligibility register. It is put on the register instead, in the Issuer Portal under Settings, Identity, Investor Profiles, with a transaction your register admin wallet signs. The register then creates the profile's gate, and `onChainProfileId` and `gateAddress` are filled. The gate answers `isVerified(address)` for that profile only, from the attestations the register trusts, so a wallet is eligible as soon as its attestation meets the rules. Nothing is admitted or removed per wallet.
 
 The rules on chain come from the profile:
 
 | On chain | From |
 |---|---|
-| Required predicates | `KYC_DONE`, plus `RESIDENCY_ON_FILE` when the profile requires a `PROOF_OF_RESIDENCE` document |
+| Required predicates | `KYC_DONE`, plus `RESIDENCY_ON_FILE` when the profile requires a `PROOF_OF_RESIDENCE` document, plus `requiredProofs` |
 | Blocked predicates | None |
 | Minimum investor class | `2` when `professionalOnly` is `true`, otherwise none |
 | Maximum attestation age | `reverifyDays` in seconds, or none |
 
-See [Predicates](/endpoints/customers/introduction#predicates). Blocked countries, required documents and `entityType` never go on chain. They stay enforced off chain, on every path a customer onboards through.
+`requirements` carries the same rules in a readable form, also for a profile that is not on chain yet. See [Predicates](/endpoints/customers/introduction#predicates). Blocked countries, required documents and `entityType` never go on chain. They stay enforced off chain, on every path a customer onboards through.
 
 The gate checks only these rules. It admits every wallet on your instance ID register whose attestation meets them, whichever profile the customer was onboarded under, and it cannot tell natural persons from legal entities: the gate of a profile limited to legal entities also admits an individual whose attestation meets its rules. Every plan says so in `offChain`.
 
@@ -120,13 +130,26 @@ Name the profile by its key wherever a market or vault takes a register: `identi
 
 A register is deployed for a profile, or an existing one bound to it, in the Issuer Portal, on an instance bound to its own ERC-3643 identity register. One register stands for one profile of your instance, and a profile limited to professional clients takes only a register in the `REGISTER` mode. Who is on it is managed through [Eligibility registers](/endpoints/customers/introduction#eligibility-registers). On an instance that keeps its customers on its instance ID register, binding an eligibility register is refused with `ELIGIBILITY_USES_PROFILE_GATE`: put the profile on chain instead.
 
+## Required proofs
+
+`requiredProofs` names the hub predicates a customer must hold under the profile beyond `KYC_DONE`, which every profile requires and which is never listed. Each one has to come from an attestation, for example a leaf of the customer's KYC proof bundle or a claim your attester adds. The list is set when the profile is created or edited in the Issuer Portal, under Settings, Identity, Investor Profiles.
+
+| Allowed | `ADULT`, `EEA_RESIDENT`, `RESIDENCY_ON_FILE`, `CITIZENSHIP_ON_FILE`, `TAX_RESIDENCY_ON_FILE`, `ACCREDITED`, `AML_CLEAR`, `SANCTIONS_CLEAR`, `PEP_CLEAR`, `NOT_US_PERSON` |
+|---|---|
+| Size | Up to 11 entries, each at most once |
+| Refused | Any other value, `KYC_DONE` and a repeated entry, with `400 INVALID_REQUIRED_PROOFS` |
+
+The proofs join the required predicates of the profile's gate. A profile without required proofs keeps the gate it has. Adding a proof to a profile that is on chain owes one `updateProfile` transaction, and until it is signed `chainSync` reads `OUT_OF_SYNC`.
+
+Only a profile gate checks the proofs. An instance bound to its own ERC-3643 identity register has no profile gate, so there a list that is not empty is refused with `409 REQUIRED_PROOFS_NEED_ID_REGISTER`. An empty list is always accepted, and clears the proofs a profile still holds.
+
 ## Usage
 
 `usage` shows how far a change to the profile would reach. The Issuer Portal decides by the same counts. A profile with customer records, open links, pending registrations or admitted wallets cannot be deleted, and neither can a profile that is on chain. A change to its classification (its on-chain investor type, `professionalOnly` or `entityType`) has to be confirmed before it applies to all of them. Its key cannot change once a customer record, link, pending registration or admission names it.
 
 ## Requirements hash
 
-`requirementsHash` is keccak256 of a canonical JSON of what the profile requires: its `key`, `entityType`, `professionalOnly`, `onChainInvestorType`, `sumsubLevelName`, the document sets with their accepted types and whether each is required, `blockedCountries` and `reverifyDays`. The name, the description, `enabled` and the field labels are not part of it.
+`requirementsHash` is keccak256 of a canonical JSON of what the profile requires: its `key`, `entityType`, `professionalOnly`, `onChainInvestorType`, `sumsubLevelName`, the document sets with their accepted types and whether each is required, `blockedCountries` and `reverifyDays`, and `requiredProofs` when the list is not empty. A profile without required proofs keeps the hash it had before the field existed. The name, the description, `enabled` and the field labels are not part of it.
 
 Every admission records the hash it was requested under. An admission whose hash differs from the profile's current one was made under requirements that have changed since, and [List Admissions](/endpoints/customers/list-admissions) reports it with `current: false`.
 
@@ -175,6 +198,8 @@ const gateable = profiles.filter(
         { "id": "selfie", "idDocSetType": "SELFIE", "types": ["SELFIE"], "required": true, "label": "Selfie / liveness" }
       ],
       "blockedCountries": ["IRN", "PRK"],
+      "requiredProofs": [],
+      "requirements": { "requiredPredicates": ["KYC_DONE"], "minClass": 0, "maxAgeDays": null, "investorClass": 1 },
       "isPreset": true,
       "enabled": true,
       "entityType": "INDIVIDUAL",
@@ -201,6 +226,8 @@ const gateable = profiles.filter(
         { "id": "residence", "idDocSetType": "PROOF_OF_RESIDENCE", "types": ["UTILITY_BILL", "BANK_STATEMENT"], "required": true, "label": "Proof of address" }
       ],
       "blockedCountries": ["IRN", "PRK"],
+      "requiredProofs": [],
+      "requirements": { "requiredPredicates": ["KYC_DONE", "RESIDENCY_ON_FILE"], "minClass": 2, "maxAgeDays": 365, "investorClass": 2 },
       "isPreset": true,
       "enabled": true,
       "entityType": "INDIVIDUAL",
@@ -234,6 +261,8 @@ const gateable = profiles.filter(
         { "id": "company", "idDocSetType": "COMPANY", "types": ["COMPANY_DOC"], "required": true, "label": "Company documents" }
       ],
       "blockedCountries": [],
+      "requiredProofs": [],
+      "requirements": { "requiredPredicates": ["KYC_DONE", "RESIDENCY_ON_FILE"], "minClass": 2, "maxAgeDays": null, "investorClass": 3 },
       "isPreset": true,
       "enabled": true,
       "entityType": "COMPANY",
@@ -258,6 +287,8 @@ const gateable = profiles.filter(
         { "id": "company", "idDocSetType": "COMPANY", "types": ["COMPANY_DOC"], "required": true, "label": "Company documents" }
       ],
       "blockedCountries": ["IRN", "PRK", "RUS"],
+      "requiredProofs": [],
+      "requirements": { "requiredPredicates": ["KYC_DONE"], "minClass": 2, "maxAgeDays": 365, "investorClass": 2 },
       "isPreset": false,
       "enabled": true,
       "entityType": "COMPANY",
@@ -301,6 +332,8 @@ const gateable = profiles.filter(
         { "id": "residence", "idDocSetType": "PROOF_OF_RESIDENCE", "types": ["UTILITY_BILL", "BANK_STATEMENT"], "required": true, "label": "Proof of address" }
       ],
       "blockedCountries": ["IRN", "PRK"],
+      "requiredProofs": [],
+      "requirements": { "requiredPredicates": ["KYC_DONE", "RESIDENCY_ON_FILE"], "minClass": 2, "maxAgeDays": 365, "investorClass": 2 },
       "isPreset": true,
       "enabled": true,
       "entityType": "INDIVIDUAL",
@@ -328,3 +361,4 @@ const gateable = profiles.filter(
 | Code | HTTP | Cause |
 |---|---|---|
 | `LIST_PROFILES_FAILED` | `500` | The profiles could not be read |
+| `RATE_LIMIT_EXCEEDED` | `429` | More than 60 requests in a minute for this instance |

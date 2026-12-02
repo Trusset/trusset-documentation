@@ -6,7 +6,7 @@ description: 'KYC approvals waiting for your wallet to register them on chain'
 
 Lists the KYC approvals your instance has not yet put on chain. When a customer passes KYC through an ID link or a hosted verification service, Trusset computes the `kycHash`, investor type, expiries and residency claim, then queues a row here. Nothing is signed until your wallet signs it.
 
-Work the queue in two steps. [Build Pending Registration](/endpoints/customers/build-pending-registration) returns the transactions, and [Confirm Pending Registration](/endpoints/customers/confirm-pending-registration) records them once mined. [Dismiss Pending Verification](/endpoints/customers/dismiss-pending-verification) closes a row without registering it.
+Work the queue in two steps. [Build Pending Registration](/endpoints/customers/build-pending-registration) returns the transactions, and [Confirm Pending Registration](/endpoints/customers/confirm-pending-registration) records them once mined. [Dismiss Pending Verification](/endpoints/customers/dismiss-pending-verification) closes a row without registering it. [Recheck Pending Verification](/endpoints/customers/recheck-pending-verification) reads the Sumsub review of a `VERIFICATION_SERVICE` row again.
 
 On the [instance ID register](/endpoints/customers/introduction#the-instance-id-register) the customer can also submit the attestation from their own wallet. You sign one batch, and each customer claims their row on verify.trusset.org and pays the gas. See [Holder claims](/endpoints/customers/introduction#holder-claims) and [Build Holder Batch](/endpoints/customers/build-holder-batch). Your own batch transaction stays the default.
 
@@ -22,7 +22,22 @@ A Sumsub approval from a country that the customer's verification profile blocks
 
 The expiries are fixed when the row is queued: 180 days soft and 365 days hard, unless a hosted verification service sets its own. For a `SUMSUB` row whose verification profile sets `reverifyDays`, the hard expiry is that many days, and the soft expiry is 180 days or `reverifyDays`, whichever is shorter. They do not move while the row waits.
 
-A wallet has at most one `PENDING` row. A new approval for the same wallet refreshes that row, replacing its hash, expiries and metadata, instead of adding a second.
+A wallet has at most one `PENDING` row. A new approval for the same wallet refreshes that row, replacing its hash, expiries and metadata, instead of adding a second. A repeated approval of the same hosted verification checkout leaves its row as it is, so a holder batch built for it stays valid.
+
+## Hosted verification checkouts
+
+A `VERIFICATION_SERVICE` row follows the checkout the customer paid for on verify.trusset.org. The checkout reads:
+
+| Checkout status | When |
+|---|---|
+| `KYC_APPROVED` | Sumsub approved the customer and the row is queued here, waiting for your signature |
+| `VERIFIED` | The row was confirmed on chain |
+| `DECLINED` | You dismissed the row |
+| `FAILED` | Sumsub rejected the customer, or the profile blocks their country. A rejection that arrives after the row was queued dismisses the row, see below |
+
+When a rejection dismisses a queued row, through a hosted checkout or an ID link, the row reads `DISMISSED` with `error` and `metadata.dismissReason` `KYC_REJECTED`. Archiving the customer dismisses its rows with `error` `CUSTOMER_ARCHIVED`. If the row carried a signed holder claim, on these rows and on a row you dismissed, `metadata.invalidate` holds the transaction that voids it, for the attester to send, exactly as [Dismiss Pending Verification](/endpoints/customers/dismiss-pending-verification) returns it. [List Holder Claims To Void](/endpoints/customers/list-pending-voids) lists these rows until the void is recorded or the claim lapses.
+
+Any other approved checkout of the same wallet on your instance settles with the wallet's row: `VERIFIED` when the row is confirmed, `DECLINED` when it is dismissed or the customer is archived.
 
 A row also closes when its wallet is verified through [Verify Identity](/endpoints/customers/verify-identity) or [Batch Verify](/endpoints/customers/batch-verify). It then reads `CONFIRMED`, with `metadata.resolvedBy` set to `DIRECT_VERIFY` or `BATCH_VERIFY`. Closed rows are kept and stay listable by `status`.
 
@@ -33,11 +48,15 @@ A row also closes when its wallet is verified through [Verify Identity](/endpoin
 </ParamField>
 
 <ParamField query="page" type="integer" default="1">
-  Page number. Values below 1 read as 1. A value that is not a number fails with `PENDING_LIST_FAILED`.
+  Page number. A value that is not a whole number of at least 1 reads as 1.
 </ParamField>
 
 <ParamField query="limit" type="integer" default="50">
-  Rows per page, capped at 200. Values below 1 read as 1. A value that is not a number fails with `PENDING_LIST_FAILED`.
+  Rows per page, capped at 200. A value that is not a whole number of at least 1 reads as 50.
+</ParamField>
+
+<ParamField query="walletAddress" type="string">
+  Lists only the rows of this wallet, matched in any case. Must be a 0x address of 40 hex characters.
 </ParamField>
 
 ## Response Fields
@@ -63,7 +82,7 @@ A row also closes when its wallet is verified through [Verify Identity](/endpoin
     <ResponseField name="status" type="string">`PENDING`, `CONFIRMED` or `DISMISSED`.</ResponseField>
     <ResponseField name="txHash" type="string">The transaction the row was confirmed with, or `null`.</ResponseField>
     <ResponseField name="signedBy" type="string">The wallet that signed that transaction, or `null`.</ResponseField>
-    <ResponseField name="error" type="string">Why the most recent confirm left the row queued, or `null`. Read it on `PENDING` rows.</ResponseField>
+    <ResponseField name="error" type="string">On a `PENDING` row: why the most recent confirm left the row queued, or `null`. On a `DISMISSED` row: `KYC_REJECTED` or `CUSTOMER_ARCHIVED` when the platform closed it.</ResponseField>
     <ResponseField name="metadata" type="object">What the approval carried. The keys the queue acts on are listed below.</ResponseField>
     <ResponseField name="createdAt" type="string">When the row was queued, ISO 8601.</ResponseField>
     <ResponseField name="updatedAt" type="string">When it last changed, ISO 8601.</ResponseField>
@@ -81,6 +100,9 @@ A row also closes when its wallet is verified through [Verify Identity](/endpoin
     <ResponseField name="holderClaim" type="object">Instance ID register only. The signed claim the customer can submit, stored by [Store Holder Signature](/endpoints/customers/store-holder-signature): `input`, `proof`, `nonce`, `batch` with the attester's signature, `signatureCheck` and `signedAt`.</ResponseField>
     <ResponseField name="predicates" type="string">Instance ID register only, on a confirmed row. The predicates the mined attestation carries, as a decimal string.</ResponseField>
     <ResponseField name="resolvedBy" type="string">`DIRECT_VERIFY` or `BATCH_VERIFY` when another endpoint closed the row.</ResponseField>
+    <ResponseField name="dismissReason" type="string">On a dismissed row: the reason code you gave (`DOCUMENTS_INCOMPLETE`, `NOT_ELIGIBLE`, `DUPLICATE`, `CUSTOMER_REQUEST` or `OTHER`), `KYC_REJECTED` when a Sumsub rejection closed it, or `CUSTOMER_ARCHIVED` when archiving closed a row that carried a holder claim.</ResponseField>
+    <ResponseField name="invalidate" type="object">On a row that your dismissal, a Sumsub rejection or an archive closed while it carried a signed holder claim: the `invalidate` transaction for the attester to send.</ResponseField>
+    <ResponseField name="invalidateTxHash" type="string">The mined `invalidate`, once recorded with [Void Holder Claim](/endpoints/customers/void-pending-holder-claim).</ResponseField>
   </Expandable>
 </ResponseField>
 
@@ -162,5 +184,6 @@ for (const row of data.rows) {
 
 | Code | HTTP | Cause |
 |---|---|---|
+| `INVALID_ADDRESS` | `400` | `walletAddress` is not a 0x address |
 | `NOT_FOUND` | `404` | The instance behind your key is archived or no longer exists |
-| `PENDING_LIST_FAILED` | `500` | The queue could not be read, or `page` or `limit` is not a number |
+| `PENDING_LIST_FAILED` | `500` | The queue could not be read |

@@ -1,0 +1,125 @@
+---
+title: 'Create Asset Invite'
+api: 'POST /lending-external-securities-v2/api/identity-terms/assets/{tokenAddress}/invites'
+description: 'Create a one-time link through which a member signs an imported asset with its bound identity terms'
+---
+
+Creates a signing link for one member of the [identity terms](/endpoints/lending/identity-terms) bound to an imported asset. The member opens the link, reads the asset profile and the terms version, and signs the [asset digest](/endpoints/lending/identity-terms#asset-profile) with the wallet the terms name for it, or declines with a reason. See [Asset signatures](/endpoints/lending/identity-terms#asset-signatures).
+
+<Warning>
+  The link is returned once, in this answer only. Trusset sends nothing: pass `url` to the member over your own channel. Anyone who holds the link can read the asset and decline it for the member. A signature counts only when it comes from the wallet the terms name for that member.
+</Warning>
+
+- A link is valid for 14 days and for one answer: a signature or a decline. Only the sha256 of its secret is stored.
+- Each member has at most one open link per binding. Creating a new one revokes that member's open link. Requests for the same member and binding are serialized, so this holds even when they arrive in parallel.
+- The binding must not be stale: when the asset changed since it was bound, renew it first. Signing links of a stale binding stop working too.
+- A link stops working when it is revoked, when the binding is renewed, superseded or detached, when the terms are withdrawn or get a newer version, or when the asset changes.
+- The link uses the same signing page and routes as a link for the terms alone. `url` points at the Issuer Portal on `https://issuers.trusset.org`. `path` is the same link without the origin.
+
+The Issuer Portal face is `POST /lending-external-securities-v2/identity-terms/assets/{tokenAddress}/invites`: the issuer session authenticates the call and `x-instance-id` names the instance. Both faces take the same body and give the same answer.
+
+## Path Parameters
+
+<ParamField path="tokenAddress" type="string" required>
+  The address of the imported token, as 40 hex characters with a `0x` prefix.
+</ParamField>
+
+## Body Parameters
+
+<ParamField body="member" type="integer" required>
+  The index of the member in the bound version, counted from 0.
+</ParamField>
+
+## Response Fields
+
+Answers `201` with `Cache-Control: no-store`.
+
+<ResponseField name="data" type="object">
+  <Expandable>
+    <ResponseField name="id" type="string">The invite id. Revoke the link with it.</ResponseField>
+    <ResponseField name="url" type="string">The full link on the Issuer Portal.</ResponseField>
+    <ResponseField name="path" type="string">`/sign/identity-terms/` followed by the 64 hex characters of the secret.</ResponseField>
+    <ResponseField name="expiresAt" type="string">When the link expires, 14 days from now.</ResponseField>
+    <ResponseField name="member" type="object">`{ index, legalName, wallet }` of the member invited.</ResponseField>
+    <ResponseField name="note" type="string">A reminder that the link is shown once.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+<RequestExample>
+```bash cURL
+curl -X POST "https://api.trusset.org/lending-external-securities-v2/api/identity-terms/assets/0x4444444444444444444444444444444444444444/invites" \
+  -H "X-API-Key: trusset_your_key_here" \
+  -H "Content-Type: application/json" \
+  -d '{ "member": 1 }'
+```
+```typescript TypeScript
+const res = await fetch(
+  `https://api.trusset.org/lending-external-securities-v2/api/identity-terms/assets/${tokenAddress}/invites`,
+  {
+    method: 'POST',
+    headers: { 'X-API-Key': 'trusset_your_key_here', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ member: 1 })
+  }
+);
+const { success, data, error } = await res.json();
+if (!success) throw new Error(`${error.code}: ${error.message}`);
+console.log(`Send to ${data.member.legalName}: ${data.url}`);
+```
+</RequestExample>
+
+<ResponseExample>
+```json 201 Created
+{
+  "success": true,
+  "data": {
+    "id": "cmxb4k1t50004pd0c3n8q2w7e",
+    "url": "https://issuers.trusset.org/sign/identity-terms/8d2f4b6a0c1e3d5f7a9b2c4e6d8f0a1b3c5e7d9f2a4b6c8e0d1f3a5b7c9e2d4f",
+    "path": "/sign/identity-terms/8d2f4b6a0c1e3d5f7a9b2c4e6d8f0a1b3c5e7d9f2a4b6c8e0d1f3a5b7c9e2d4f",
+    "expiresAt": "2026-12-16T09:12:05.000Z",
+    "member": {
+      "index": 1,
+      "legalName": "Concedus GmbH",
+      "wallet": "0x2222222222222222222222222222222222222222"
+    },
+    "note": "The link is shown once. Send it to the member yourself; it is valid for 14 days and for one signature."
+  },
+  "error": null,
+  "metadata": {
+    "timestamp": "2026-12-02T09:12:05.000Z",
+    "requestId": "550e8400-e29b-41d4-a716-446655440000",
+    "instanceId": "inst_abc123"
+  }
+}
+```
+```json Error - Stale
+{
+  "success": false,
+  "data": null,
+  "error": {
+    "code": "ASSET_IDENTITY_STALE",
+    "message": "The asset changed since the terms were bound to it (profile), so a signature would cover data that no longer stands. Renew the binding (POST /identity-terms/assets/:tokenAddress/renew), then send new links.",
+    "details": {
+      "changed": ["profile"],
+      "remedy": "Renew the binding (POST /identity-terms/assets/:tokenAddress/renew), then send new links."
+    }
+  }
+}
+```
+</ResponseExample>
+
+## Error Codes
+
+| Code | HTTP | Cause |
+|---|---|---|
+| `VALIDATION_ERROR` | `400` | `tokenAddress` is not an address, or `member` is missing, not a whole number from 0 to 63, or the body carries another field |
+| `IDENTITY_TERMS_MEMBER_INDEX` | `400` | `member` names no member of the bound version |
+| `IMPORT_NOT_FOUND` | `404` | The token is not imported in your instance, or its import was removed |
+| `IDENTITY_TERMS_NOT_FOUND` | `404` | The bound terms no longer exist in your instance |
+| `ASSET_IDENTITY_NOT_BOUND` | `409` | No terms are bound to the asset. Bind a version first |
+| `IDENTITY_TERMS_WITHDRAWN` | `409` | The bound terms are withdrawn |
+| `ASSET_IDENTITY_STALE` | `409` | The asset changed since it was bound. `details.changed` names the parts. Renew the binding, or bind the newer version when `changed` names `terms` |
+| `ASSET_IDENTITY_ALREADY_SIGNED` | `409` | The member already signed this binding. Nothing to send |
+| `ASSET_IDENTITY_CHANGED` | `409` | The binding changed at the same moment. Read the asset again |
+| `RATE_LIMIT_EXCEEDED` | `429` | More than 30 asset identity writes in a minute. Retry after the wait the message names, also in `Retry-After` |
+| `ASSET_IDENTITY_INVITE_FAILED` | `500` | The link could not be created for a reason that carries no code of its own. Retry, or contact support with the request ID |
+| `ASSET_PROFILE_UNAVAILABLE` | `503` | The instrument record of the asset could not be read just now. Retry in a moment |

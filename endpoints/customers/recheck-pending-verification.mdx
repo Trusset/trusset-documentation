@@ -1,0 +1,118 @@
+---
+title: 'Recheck Pending Verification'
+api: 'POST /customers/api/identity/pending/{id}/recheck'
+description: 'Read the Sumsub review behind a hosted verification row again'
+---
+
+Asks Sumsub again for the review of the customer behind a `VERIFICATION_SERVICE` row from [List Pending Verifications](/endpoints/customers/list-pending-verifications), and applies it the way the review webhook would. Use it when a customer says they passed but nothing changed, for example after an outage. Trusset also runs this check on its own for paid checkouts that have no answer after 30 minutes.
+
+Applying the review has the same effects as the webhook:
+
+- An approval queues the registration and turns the checkout `KYC_APPROVED`. A row already queued for the same checkout stays as it is, with its hash, metadata and any holder batch.
+- A rejection turns the checkout `FAILED` and dismisses the queued row. A signed holder claim on the row gets its `invalidate` transaction in `metadata.invalidate`, listed by [List Holder Claims To Void](/endpoints/customers/list-pending-voids).
+- A rejection webhook that arrives over an approved, queued checkout is checked with Sumsub first. When Sumsub's current answer is no longer a rejection, nothing changes. A recheck always reads the current answer.
+- A checkout that is already `VERIFIED`, `FAILED`, `EXPIRED` or `DECLINED`, or whose row is confirmed or dismissed, is not changed.
+
+The issuer app calls the same route at `POST /customers/identity/pending/{id}/recheck` with `instanceId` in the body.
+
+The route allows 10 calls a minute per instance.
+
+## Path Parameters
+
+<ParamField path="id" type="string" required>
+  The row `id`. Only `VERIFICATION_SERVICE` rows can be rechecked, in any status.
+</ParamField>
+
+## Outcomes
+
+| `outcome` | Meaning |
+|---|---|
+| `SETTLED` | Nothing was applied. The checkout or the row is already settled |
+| `NO_APPLICANT` | The customer has not started the identity check |
+| `PENDING_REVIEW` | Sumsub has no answer yet |
+| `RETRY` | Sumsub asks the customer to resubmit. Nothing changes |
+| `APPROVED` | Approved. The registration is queued and the checkout reads `KYC_APPROVED` |
+| `ALREADY_QUEUED` | Approved, and the row was already queued. The checkout reads `KYC_APPROVED` |
+| `REJECTED` | A final rejection. The checkout reads `FAILED` and the row is dismissed |
+| `REFUSED_COUNTRY` | Approved, but the verification profile blocks the customer's country. The checkout reads `FAILED` |
+
+## Response Fields
+
+<ResponseField name="data" type="object">
+  The row as [List Pending Verifications](/endpoints/customers/list-pending-verifications) returns it, read after the check, plus `recheck`.
+  <Expandable>
+    <ResponseField name="recheck" type="object">
+      `outcome`, see above, and `checkoutStatus`: `PENDING`, `PAID`, `KYC_PENDING`, `KYC_APPROVED`, `VERIFIED`, `FAILED`, `EXPIRED` or `DECLINED`.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<RequestExample>
+```bash cURL
+curl -X POST "https://api.trusset.org/customers/api/identity/pending/cmg1u9q2m0007l80hc4t8z3wa/recheck" \
+  -H "X-API-Key: trusset_your_key_here"
+```
+```typescript TypeScript
+const response = await fetch(
+  'https://api.trusset.org/customers/api/identity/pending/cmg1u9q2m0007l80hc4t8z3wa/recheck',
+  { method: 'POST', headers: { 'X-API-Key': 'trusset_your_key_here' } }
+);
+const { data } = await response.json();
+console.log(data.recheck.outcome, data.recheck.checkoutStatus);
+```
+</RequestExample>
+
+<ResponseExample>
+```json Response
+{
+  "success": true,
+  "data": {
+    "id": "cmg1u9q2m0007l80hc4t8z3wa",
+    "instanceId": "cmfz3k8q20001jr08w5n2x7cv",
+    "walletAddress": "0x96c5822784130360f904372b83e130be4a1894d6",
+    "investorType": 1,
+    "kycHash": "0xd815320690e956adfd07197c275b560561fbf5aab2d633d3d46db748c468d0af",
+    "softExpiry": "2027-05-31T10:00:00.000Z",
+    "hardExpiry": "2027-12-02T10:00:00.000Z",
+    "source": "VERIFICATION_SERVICE",
+    "sourceRef": "cmg1u8z4c0005l80h6b1q9x2e",
+    "status": "PENDING",
+    "txHash": null,
+    "signedBy": null,
+    "error": null,
+    "metadata": {
+      "checkoutId": "cmg1u8z4c0005l80h6b1q9x2e",
+      "country": "DEU",
+      "investorTypeName": "RETAIL",
+      "serviceSlug": "example-issuer",
+      "residencyClaim": { "onFile": true, "expiry": 1827741600 }
+    },
+    "createdAt": "2026-12-02T10:00:00.000Z",
+    "updatedAt": "2026-12-02T10:00:00.000Z",
+    "confirmedAt": null,
+    "recheck": {
+      "outcome": "ALREADY_QUEUED",
+      "checkoutStatus": "KYC_APPROVED"
+    }
+  },
+  "error": null,
+  "metadata": {
+    "requestId": "550e8400-e29b-41d4-a716-446655440000",
+    "timestamp": "2026-12-02T10:05:00.000Z"
+  }
+}
+```
+</ResponseExample>
+
+## Error Codes
+
+| Code | HTTP | Cause |
+|---|---|---|
+| `VALIDATION_ERROR` | `400` | The `id` is not a row id |
+| `NOT_FOUND` | `404` | No row with this `id` on your instance, or the instance no longer exists |
+| `CHECKOUT_NOT_FOUND` | `404` | The checkout behind the row no longer exists |
+| `RECHECK_UNSUPPORTED` | `409` | The row does not come from a hosted verification service |
+| `CHECKOUT_UNPAID` | `409` | The checkout's payment is not recorded yet. Retry once it is |
+| `RATE_LIMIT_EXCEEDED` | `429` | More than 10 rechecks a minute on your instance |
+| `SUMSUB_UNAVAILABLE` | `503` | Sumsub could not be reached. Retry shortly |
+| `PENDING_RECHECK_FAILED` | `500` | The check could not be completed |
