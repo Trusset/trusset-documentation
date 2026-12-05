@@ -1,97 +1,86 @@
 ---
 title: 'Vaults'
-description: 'Deposit into a bank-operated earning vault, redeem shares, and collect distributor fees'
+description: 'Deposit a stablecoin into a bank-operated vault that funds lending markets, and redeem at any time'
 ---
 
-An operator vault is a bank issuer's own earning product. Investors deposit the vault's settlement asset (a stablecoin such as USDC) and receive vault shares. The operator is the lender of record on its external-securities lending markets and places the pooled funds on those markets as their liquidity provider. It allocates funds itself. A market it consented to can also draw from the vault at the moment a loan needs the liquidity, up to a cap the operator set for that market. Share price covers idle funds plus the vault's value across every market it funds, so it rises as the markets pay interest.
+A vault is a bank's earning product. Investors deposit a stablecoin such as EURC and receive vault shares. The bank places the pooled funds on the lending markets it runs as lender of record, and the share price rises as those markets pay interest. Holders can redeem at any time. Every transaction is signed by a wallet that you or your client controls: Trusset holds no role on any vault, never holds client funds, and is never a party to a deposit.
 
-The vault admits a depositor only when every register it reads verifies the wallet. That is the vault's own identity register, when the operator named one at creation, and the provider register of every market the vault funds or has consented to fund. Receiving shares from another holder is checked the same way. Redeeming is not.
+<CardGroup cols={3}>
+  <Card title="Run a vault" icon="building-columns" href="/protocol/guides/launch-a-credit-line#6-fund-the-market">
+    For a bank that funds its markets from client deposits.
+  </Card>
+  <Card title="Offer earn" icon="code" href="/protocol/guides/embed-earn-and-borrow#2-offer-earn">
+    For a fintech that brings depositors and earns the distributor share.
+  </Card>
+  <Card title="Deposit and redeem" icon="arrow-right-arrow-left" href="/endpoints/vaults/deposit">
+    For a developer building the deposit and redemption flow.
+  </Card>
+</CardGroup>
 
-At least one register must examine the holder. A vault without a register of its own takes one from its markets: it adopts the provider register of the first market it funds or consents to draw for, and keeps it for good, also after it stops funding that market. Deposits and share transfers are then examined against the adopted register as well. Until it has adopted one, such a vault refuses deposits and share transfers.
+## Who does what
 
-A vault therefore funds only markets whose provider register fits it. With a register of its own, the market must name that register or none. Without one, the market must name a provider register, and once the vault has adopted one, it must be that register. The contract enforces this when the operator allocates funds or sets a draw cap, with `ProviderGateMismatch` or `DepositorGateRequired`, and the API refuses the same cases first.
+| Party | Role |
+|---|---|
+| Operator | The bank that runs the vault. Creates it, decides who may deposit, allocates funds to its markets, sets draw caps and can pause deposits. Every vault record names it in `operatedBy`: show the operator wherever you show the vault |
+| Depositor | Deposits, holds shares and redeems. Must pass the vault's [depositor gate](#who-may-deposit) |
+| Distributor | The instance that brings the depositor, typically a fintech. Earns the distributor share on that depositor's shares once the operator approved it |
+| Lending markets | Borrow the vault's funds and pay interest. A market the operator consented to can also draw from the vault when a loan needs it |
+| Trusset | Builds unsigned transactions, verifies receipts and keeps the records. Holds no role on any vault |
 
-An allocation, a draw cap or a rebalance for a `MARKET`-priced market is also refused until the market's borrower register qualifies as a professional gate. See [Professional borrowers](/endpoints/lending/set-identity-gates#professional-borrowers).
+## How a vault works
 
-A register can be the [profile gate](/endpoints/customers/introduction#profile-gates) or the eligibility register of a [verification profile](/endpoints/customers/list-verification-profiles), so a vault can take deposits only from the customers who meet one profile. When creating the vault in the Issuer Portal, the operator can name such a profile instead of a register address. The register can also be a whitelist the operator's instance keeps, owns or manages. A whitelist examines no identity, so it gates depositors only once the operator attests that it lists identified wallets only. See [Whitelists as Gates](/endpoints/lending/set-identity-gates#whitelists-as-gates). Vault reads name the profile in `depositorProfile` and the whitelist in `depositorAccessList`. On a vault without a register of its own they name the adopted register the same way, and `depositorGate.kind` reads `ADOPTED`.
+<Steps>
+  <Step title="Create">
+    The operator creates a vault, or a [vault group](#vault-groups) with several currencies, in the Issuer Portal and names its depositor gate. An instance runs at most three live vault products, and a group counts as one.
+  </Step>
+  <Step title="Publish">
+    Publishing makes the vault visible to every instance on the same network and environment. Until then, only its operator and its distributors of record see it.
+  </Step>
+  <Step title="Deposit">
+    [Deposit](/endpoints/vaults/deposit) returns the transactions that approve and deposit the amount. The depositor signs, and you record the result with [Confirm Transaction](/endpoints/vaults/confirm-transaction).
+  </Step>
+  <Step title="Fund markets">
+    The operator allocates funds to its markets. A market the operator consented to also draws from the vault when a loan needs more than its pool holds, up to the cap the operator set for that market.
+  </Step>
+  <Step title="Earn">
+    The markets pay interest, and the share price rises. It covers the vault's idle funds plus its value in every market it funds.
+  </Step>
+  <Step title="Redeem">
+    [Redeem](/endpoints/vaults/redeem) returns the redemption transaction. Nothing can pause a redemption.
+  </Step>
+</Steps>
 
-A vault keeps its register for life. The shared Trusset ID Register is archived, and each instance now keeps its customers on its own [instance ID register](/endpoints/customers/introduction#the-instance-id-register). On Sepolia and on Polygon PoS mainnet, a vault gated on an archived Trusset ID Register refuses every depositor verified since that register was archived, because it takes no new identities. Its reads carry `depositorRegisterRetired: true`, a deposit for such a wallet is refused with `409 IDENTITY_GATE_RETIRED`, and its holders redeem as before. A new vault or vault group cannot be created on that register. See [The Archived Trusset ID Register](/endpoints/lending/set-identity-gates#the-archived-trusset-id-register).
+Creating a vault or group, allocating, setting draw caps, pausing deposits, lowering the fee, publishing and managing roles are operator actions in the Issuer Portal, not on this API. [Get Vault](/endpoints/vaults/get-vault) reads the roles of your own vault, and [Vault Roles](/endpoints/vaults/vault-roles) describes them.
 
-Trusset holds no role on any vault. Each vault belongs to the issuer operating it, and every vault record names that operator in `operatedBy`. Show the operator wherever you show the vault.
-
-This API covers depositing, redeeming, reading positions, and paying out the distributor fees a vault earns. Creating a vault or a vault group, allocating into markets, setting a market's draw cap, pausing and resuming deposits, lowering the fee, publishing, and managing the vault's roles are operator actions done in the Issuer Portal. [Get Vault](/endpoints/vaults/get-vault) reads the roles of your own vault, and [Vault Roles](/endpoints/vaults/vault-roles) describes them.
-
-Banks create and run vaults: see [Fund the market](/protocol/guides/launch-a-credit-line#6-fund-the-market). Fintechs bring depositors and earn the distributor share once the vault's operator approves them: see [Offer earn](/protocol/guides/embed-earn-and-borrow#2-offer-earn).
-
-## Vault groups
-
-A vault group is one vault product with two to four currency pockets. Each pocket is a vault that holds one settlement token (stablecoin), and the pockets are published together under one risk disclosure. A deposit stays in the currency of its pocket: nothing converts between pockets. [Get Vault Group](/endpoints/vaults/get-vault-group) reads a group with its totals per currency, and [Deposit to Vault Group](/endpoints/vaults/deposit-to-vault-group) deposits into the pocket of the currency you name. Every other vault endpoint works on a pocket by its vault ID.
-
-A depositor register is optional for a group, as for a single vault. A group created with one (a verification profile's gate or eligibility register, a register address, or a whitelist) examines the depositors of every pocket against it for the life of the group. A group created without one names `null` as its `identityRegistryAddress`, and each pocket then works like a single vault without a register: it adopts the provider register of the first market it funds and keeps it for good. The pockets adopt independently, so two pockets can end up on different registers when their markets name different ones. Each pocket names its gate in `depositorGate`. The codes the group endpoints answer are listed under [Error codes](/endpoints/lending/error-codes).
-
-## Base Path
+## Base path
 
 ```
 https://api.trusset.org/lending-external-securities-v2/api/vaults
 ```
 
-Every request authenticates with an instance API key in the `X-API-Key` header. See [Authentication](/endpoints/authentication). The instance bound to your key determines which vaults you see. You see your own vaults and every vault published on the same network and environment. You also see any unpublished vault in which your instance is a distributor of record. An instance runs at most three live vault products, and a vault group counts as one. A deposit into another operator's unpublished vault is refused with `VAULT_NOT_PUBLISHED`, and redemptions from it stay open.
-
-| Endpoint | Method | Purpose |
+| Group | Endpoint | What it does |
 |---|---|---|
-| [List Vaults](/endpoints/vaults/list-vaults) | GET | Your vaults first, then every published vault, then vaults your instance distributes in |
-| [Get Vault](/endpoints/vaults/get-vault) | GET | Full record, live chain state, optional holder position |
-| [Get Vault Group](/endpoints/vaults/get-vault-group) | GET | A multi-currency group with its pockets, totals per currency, optional holder position |
-| [Get Position](/endpoints/vaults/get-position) | GET | One wallet's shares and value |
-| [List Transactions](/endpoints/vaults/list-vault-transactions) | GET | Recorded vault activity |
-| [Deposit](/endpoints/vaults/deposit) | POST | Approve-and-deposit calldata that names your instance as the depositor's distributor |
-| [Deposit to Vault Group](/endpoints/vaults/deposit-to-vault-group) | POST | The same deposit into the pocket of a group that holds the chosen currency |
-| [Redeem](/endpoints/vaults/redeem) | POST | Redemption calldata |
-| [Confirm Transaction](/endpoints/vaults/confirm-transaction) | POST | Records a broadcast deposit or redemption after receipt verification |
-| [Get Earnings](/endpoints/vaults/get-earnings) | GET | What your instance has earned as a distributor, and what is waiting |
-| [Collect Distributor Fees](/endpoints/vaults/collect-distributor-fees) | POST | Pulls the vault's distributor slice from one market |
-| [Pay Distributor](/endpoints/vaults/pay-distributor) | POST | Pays a distributor what the vault holds for it |
-| [Pay Operator Fees](/endpoints/vaults/pay-operator-fees) | POST | Pays the vault's fee recipient the slice no distributor earned |
-| [Set Distributor Wallet](/endpoints/vaults/set-distributor-wallet) | POST | Moves a distributor's payout wallet |
-| [Set Distributor Approval](/endpoints/vaults/set-distributor-approval) | POST | Lets the vault owner approve or withdraw a distributor |
+| Read | [List Vaults](/endpoints/vaults/list-vaults) | Your vaults, then every published vault, then vaults your instance distributes in |
+| | [Get Vault](/endpoints/vaults/get-vault) | The full record and live chain state, with an optional holder position |
+| | [Get Vault Group](/endpoints/vaults/get-vault-group) | A group with its pockets and totals per currency |
+| | [Get Position](/endpoints/vaults/get-position) | One wallet's shares and value |
+| | [List Transactions](/endpoints/vaults/list-vault-transactions) | Recorded vault activity |
+| Deposit and redeem | [Deposit](/endpoints/vaults/deposit) | Approve and deposit, naming your instance as the depositor's distributor |
+| | [Deposit to Vault Group](/endpoints/vaults/deposit-to-vault-group) | The same deposit into the pocket of the currency you name |
+| | [Redeem](/endpoints/vaults/redeem) | Redemption |
+| | [Confirm Transaction](/endpoints/vaults/confirm-transaction) | Records a deposit or redemption after checking its receipt |
+| Distributor fees | [Get Earnings](/endpoints/vaults/get-earnings) | What your instance earned as a distributor, and what is waiting |
+| | [Collect Distributor Fees](/endpoints/vaults/collect-distributor-fees) | Pulls the vault's distributor share from one market |
+| | [Pay Distributor](/endpoints/vaults/pay-distributor) | Pays a distributor what the vault holds for it |
+| | [Pay Operator Fees](/endpoints/vaults/pay-operator-fees) | Pays the vault's fee recipient the share no distributor earned |
+| | [Set Distributor Wallet](/endpoints/vaults/set-distributor-wallet) | Moves a distributor's payout wallet |
+| | [Set Distributor Approval](/endpoints/vaults/set-distributor-approval) | Lets the vault owner approve or withdraw a distributor |
 
-A lending market builds deposits into and redemptions from the vaults connected to it as well. See [Deposit to Vault](/endpoints/lending/deposit-to-vault) and [Redeem from Vault](/endpoints/lending/redeem-from-vault), which confirm on their own endpoint.
+Every request carries an instance API key in the `X-API-Key` header (see [Authentication](/endpoints/authentication)). Your key's instance decides what you see: your own vaults, every published vault on the same network and environment, and any unpublished vault in which your instance is a distributor of record. A deposit into another operator's unpublished vault answers `VAULT_NOT_PUBLISHED`. Redemptions from it stay open.
 
-Reads carry a limit of 100 requests per minute and writes one of 10 per minute. Each is counted per API key across every endpoint that carries it, inside the ceiling of 200 per minute per key. See [Rate Limits](/endpoints/rate-limits).
+A lending market also builds deposits into and redemptions from the vaults connected to it, with [Deposit to Vault](/endpoints/lending/deposit-to-vault) and [Redeem from Vault](/endpoints/lending/redeem-from-vault). Those confirm on their own endpoint.
 
-## Distributor attribution
-
-The instance whose API key builds a depositor's first attributed deposit becomes that depositor's distributor. The deposit names the instance's primary verified wallet, and the vault binds the depositor to it once and never rebinds. Every share the holder has or later receives is attributed to that distributor.
-
-A deposit can bind a new holder only to the vault owner or to a distributor the operator approved. When your instance's wallet is not approved, the API names no distributor and the deposit still goes through. The `attribution` block on [Deposit](/endpoints/vaults/deposit) says which case applies before the depositor signs.
-
-Each market sets aside a distributor share: 5 percent of repaid interest after Trusset's 20 percent infrastructure fee, and 5 percent of each fixed transaction fee. The vault's slice reaches it through [Collect Distributor Fees](/endpoints/vaults/collect-distributor-fees), one market at a time. The part earned by attributed shares goes to their distributors through [Pay Distributor](/endpoints/vaults/pay-distributor), and the rest to the vault's fee recipient, the admin by default, through [Pay Operator Fees](/endpoints/vaults/pay-operator-fees). Any wallet may send all three, and each pays a fixed destination, never the signer. Trusset holds none of it.
-
-## Redemptions
-
-An operator can pause deposits. Nothing can pause a redemption. When market utilization blocks part of the vault's value, a redemption pays out what liquidity allows and the remaining shares stay in the wallet. No register examines a redemption, and the payout goes to the wallet that signs. See [Redeem](/endpoints/vaults/redeem).
-
-Size a redemption against `redeemableNow` on [Get Vault](/endpoints/vaults/get-vault), not against `idleAssets`. Idle funds are only the part the vault holds loose. `redeemableNow` adds, for each market the vault funds, whichever is smaller: what the vault holds there, and what that market has uncommitted. [Redeem](/endpoints/vaults/redeem) answers the same question for one specific redemption, with `willFillFully` and `expectedPayout`.
-
-## When a deposit is refused and a redemption is not
-
-The asymmetry is deliberate. A deposit issues shares at a price, so it must not happen against a number the vault cannot stand behind. A redemption returns a holder's own money, so nothing on that path may close the door.
-
-A market the vault funds can go dark. When that happens the vault cannot total its book, and deposits are refused with `VAULT_BOOK_INCOMPLETE` until it answers again or the operator writes it off. Redemptions carry on, quoted from totals read without the completeness flag. The price they get understates the vault by an unknown amount, `priceWarning` says so, and the difference stays with the holders who wait.
-
-A vault can also end up with shares in issue against nothing. Deposits into it are refused with `VAULT_WIPED_OUT`, because they would be absorbed by the existing holders rather than buying a position. Such a vault cannot be recapitalized and the operator has to run a new one.
-
-These refusals read the vault's live state. When that read fails, the API still returns calldata, and the vault contract refuses the same cases on-chain.
-
-Two more refusals are the API's own, and the contract does not make them. A market the vault funds can carry an open loan below the liquidation threshold, or seized debt still waiting for its sale, while the share price counts that debt at full value. Deposits are then refused with `VAULT_MARKET_IMPAIRED` until those loans are settled, and a redemption built with [Redeem](/endpoints/vaults/redeem) carries `impairmentWarning`. A vault that wrote off a market that answers again and still holds its pool shares refuses deposits with `VAULT_RECOVERY_PENDING` until the operator pulls that value back, so a recovery reaches the holders who bore the write-off. [Get Vault](/endpoints/vaults/get-vault) shows both in `onChain.impairment`.
-
-## Failed reads
-
-The chain state on [Get Vault](/endpoints/vaults/get-vault) carries a `readFailed` flag. When it is `true` the figures are absent, not zero. Keep your last verified values on screen and retry. A vault whose read failed still holds every deposit it held a minute ago.
-
-A chain or database outage answers `503` with `CHAIN_UNAVAILABLE` or `SERVICE_UNAVAILABLE`. Both are retryable.
-
-## Response envelope
+## Responses
 
 ```json
 {
@@ -99,19 +88,153 @@ A chain or database outage answers `503` with `CHAIN_UNAVAILABLE` or `SERVICE_UN
   "data": { },
   "error": null,
   "metadata": {
-    "timestamp": "2026-08-14T12:00:00.000Z",
+    "timestamp": "2026-12-05T12:00:00.000Z",
     "requestId": "550e8400-e29b-41d4-a716-446655440000",
     "instanceId": "inst_abc123"
   }
 }
 ```
 
-On failure, `success` is `false`, `data` is `null`, and `error` carries `code` and `message`. Schema failures use `VALIDATION_ERROR`, and most carry `error.details` listing each offending field. `metadata.requestId` always equals the `X-Request-Id` response header, so you can quote it when reporting a problem. Always branch on `success` rather than on the HTTP status alone.
+- Branch on `success`, not on the HTTP status alone. On a failure `data` is `null` and `error` carries `code` and `message`.
+- A schema failure answers `VALIDATION_ERROR`, and most carry `error.details` naming each field.
+- `metadata.requestId` equals the `X-Request-Id` header. Quote it in support requests.
+- A chain or database outage answers `503 CHAIN_UNAVAILABLE` or `503 SERVICE_UNAVAILABLE`. Both are retryable.
 
 ## Writes
 
-Every write endpoint returns unsigned transaction data for a wallet you control to sign and broadcast. Nothing is submitted on your behalf. A response with one transaction carries it in `transaction`. A response with several carries `action: "SIGN_TRANSACTIONS"` and an ordered `steps` array, each step `{ action, transaction, functionName, description }`. Each unsigned transaction carries `value: "0"` and the `chainId` your instance resolves to.
+A write returns unsigned transactions. A wallet you control signs and broadcasts them, and you send the hash back so the API can record the result. Nothing is submitted on your behalf. A deposit has two steps:
 
-A market the vault funded can write off distributor accrual with a defaulted loan. Until the vault records that loss, a deposit, a distributor fee collection or payout, and an operator fee payout each start with one `recordMarketLoss` step per such market. `recordsWriteOffs` lists them and `writeOffNote` explains them. Sign every step in order, and confirm with the hash of the step at `confirmStepIndex`, the last one.
+```json
+{
+  "action": "SIGN_TRANSACTIONS",
+  "steps": [
+    { "action": "SIGN_TRANSACTION", "transaction": { "to": "0xEURC...", "data": "0x..." }, "functionName": "approve", "description": "Approve the vault to pull 1000 EURC" },
+    { "action": "SIGN_TRANSACTION", "transaction": { "to": "0x4d0c...", "data": "0x..." }, "functionName": "deposit" }
+  ],
+  "confirmStepIndex": 1,
+  "confirmWith": { "endpoint": "confirm-tx", "txHash": true, "txType": "DEPOSIT" }
+}
+```
 
-Report a deposit or redemption hash to [Confirm Transaction](/endpoints/vaults/confirm-transaction). The distributor fee writes confirm on their own route instead: send the same request again with `{ "txHash": "0x..." }`, as each response's `confirmWith` names. Either way, the backend verifies the receipt on-chain before recording anything.
+Every unsigned transaction carries `value: "0"` and your instance's `chainId`, so it is bound to one network. Broadcast the steps in order and confirm with the hash of the step at `confirmStepIndex`.
+
+- **Deposits and redemptions** confirm on [Confirm Transaction](/endpoints/vaults/confirm-transaction).
+- **Distributor fee writes** confirm on their own route: send the same request again with `{ "txHash": "0x..." }`, as each response's `confirmWith` names.
+
+The confirm checks that the transaction succeeded and called the expected function on this vault, then records it. Amounts come from the vault's events, never from the request.
+
+<Note>
+  When a market the vault funds wrote off a defaulted loan, the vault records that loss before anything else. A deposit, a distributor fee collection or payout, and an operator fee payout then start with one `recordMarketLoss` step per such market, listed in `recordsWriteOffs` and explained in `writeOffNote`. Sign every step. The step to confirm is still the one at `confirmStepIndex`.
+</Note>
+
+Trusset never asks for, holds or uses private keys. A request carrying key material is refused with `400 KEY_MATERIAL_REJECTED`, as on every lending route. See [No private keys](/endpoints/lending/introduction#no-private-keys).
+
+## Units
+
+Send and read amounts as plain decimal strings, never as base units. On a vault that holds EURC, `"250.5"` is 250.5 EURC.
+
+| Figure | Precision |
+|---|---|
+| Deposit amounts, shares, values, `totalAssets`, `redeemableNow` | The vault asset's decimals, on `assetDecimals` |
+| `sharePrice` | Always 18 decimals. `"1.0"` is par |
+| Fields with a `Raw` suffix | Base units |
+
+An amount with more decimal places than the asset supports answers `VALIDATION_ERROR`.
+
+## Who may deposit
+
+A vault admits a depositor only when every register it reads verifies the wallet: its own register, when the operator named one at creation, and the provider register of every market the vault funds or consented to fund. A share transfer to a new holder is checked the same way. A redemption never is.
+
+| Gate | Admits |
+|---|---|
+| A [verification profile](/endpoints/customers/list-verification-profiles) | The customers who meet the profile, through its [profile gate](/endpoints/customers/introduction#profile-gates) or its eligibility register |
+| A register address | The wallets that register verifies, such as an ERC-3643 identity registry |
+| A [whitelist](/endpoints/lending/list-access-lists) | The listed wallets, once the operator attests that the list holds identified wallets only. See [Whitelists as Gates](/endpoints/lending/set-identity-gates#whitelists-as-gates) |
+| None of its own | Adopts the provider register of the first market it funds or consents to draw for, and keeps it for good. Refuses deposits until then |
+
+A vault keeps its gate for life. Reads name it in `depositorGate`, where an adopted register reads `kind: ADOPTED`, together with `depositorProfile` and `depositorAccessList`.
+
+A vault funds only markets whose provider register fits it:
+
+- **With a register of its own**, the market must name that register or none.
+- **Without one**, the market must name a provider register, and once the vault has adopted one, that same register.
+- **A `MARKET`-priced market** also needs a borrower register that qualifies as a professional gate. See [Professional borrowers](/endpoints/lending/set-identity-gates#professional-borrowers).
+
+The contract enforces the fit when the operator allocates or sets a draw cap, with `ProviderGateMismatch` or `DepositorGateRequired`, and the API refuses the same cases first.
+
+<Note>
+  The shared Trusset ID Register is archived on Sepolia and Polygon PoS mainnet. A vault gated on it refuses every depositor verified after the archive with `409 IDENTITY_GATE_RETIRED` and reads `depositorRegisterRetired: true`. Its holders redeem as before, and no new vault can use that register. See [The archived Trusset ID Register](/endpoints/lending/set-identity-gates#the-archived-trusset-id-register).
+</Note>
+
+## Vault groups
+
+A vault group is one product with two to four currency pockets, published together under one risk disclosure. Each pocket is a vault holding one stablecoin, and a deposit stays in the currency of its pocket: nothing converts between pockets.
+
+- [Get Vault Group](/endpoints/vaults/get-vault-group) reads the group with its totals per currency.
+- [Deposit to Vault Group](/endpoints/vaults/deposit-to-vault-group) deposits into the pocket of the currency you name.
+- Every other endpoint works on a pocket by its vault ID.
+
+A group created with a depositor gate checks the depositors of every pocket against it for life. A group created without one reads `identityRegistryAddress: null`, and each pocket adopts a register on its own, like a single vault. Two pockets can then end up on different registers.
+
+## Distributor attribution
+
+The distributor earns a share of what the vault's depositors generate. It works in three parts.
+
+**Binding.** The instance whose API key builds a depositor's first attributed deposit becomes that depositor's distributor. The deposit names the instance's primary verified wallet, and the vault binds the depositor to it once and never rebinds. A new holder can only be bound to the vault owner or to a distributor the operator approved. If your wallet is not approved, the deposit goes through without a distributor. The `attribution` block on [Deposit](/endpoints/vaults/deposit) says which case applies before the depositor signs.
+
+**The share.** Each market sets aside 5 percent of repaid interest after Trusset's 20 percent infrastructure fee, and 5 percent of each fixed transaction fee. The vault receives its slice in proportion to the liquidity it provides.
+
+**Payout.**
+
+<Steps>
+  <Step title="Collect">
+    [Collect Distributor Fees](/endpoints/vaults/collect-distributor-fees) pulls the vault's slice from one market.
+  </Step>
+  <Step title="Pay distributors">
+    [Pay Distributor](/endpoints/vaults/pay-distributor) pays each distributor the part its attributed shares earned.
+  </Step>
+  <Step title="Pay the operator">
+    [Pay Operator Fees](/endpoints/vaults/pay-operator-fees) pays the rest to the vault's fee recipient, the admin by default.
+  </Step>
+</Steps>
+
+Any wallet may send these three, and each pays a fixed destination, never the signer. Trusset holds none of it. [Get Earnings](/endpoints/vaults/get-earnings) shows what your instance has earned and what is waiting.
+
+## Redemptions
+
+An operator can pause deposits. Nothing can pause a redemption, no register examines it, and the payout goes to the wallet that signs.
+
+When market utilization ties up part of the vault's value, a redemption pays out what liquidity allows and the remaining shares stay in the wallet. Size a redemption against `redeemableNow` on [Get Vault](/endpoints/vaults/get-vault), not `idleAssets`: it adds, for each funded market, the smaller of what the vault holds there and what that market has uncommitted. [Redeem](/endpoints/vaults/redeem) answers for one specific redemption with `willFillFully` and `expectedPayout`.
+
+## When a deposit is refused and a redemption is not
+
+A deposit issues shares at a price, so it must not happen against a figure the vault cannot stand behind. A redemption returns a holder's own money, so nothing on that path closes the door.
+
+| Code | Deposits refused when | Redemptions |
+|---|---|---|
+| `VAULT_BOOK_INCOMPLETE` | A funded market cannot be read, so the vault cannot total its book, until it answers again or the operator writes it off | Open. Priced without that market, which understates the vault, and `priceWarning` says so |
+| `VAULT_MARKET_IMPAIRED` | A funded market has an open loan below the liquidation threshold, or seized debt waiting for its sale, while the share price still counts it in full | Open, with `impairmentWarning` on [Redeem](/endpoints/vaults/redeem) |
+| `VAULT_RECOVERY_PENDING` | The vault wrote off a market that answers again and still holds its pool shares, until the operator pulls that value back | Open |
+| `VAULT_WIPED_OUT` | Shares are in issue against no assets. Such a vault cannot be recapitalized, and the operator runs a new one | Open, with no value left to pay |
+| `VAULT_NOT_PUBLISHED` | The vault belongs to another operator and is not published | Open |
+| `IDENTITY_GATE_RETIRED` | The vault's register is the archived Trusset ID Register and the wallet was verified after the archive | Open |
+
+`VAULT_BOOK_INCOMPLETE` and `VAULT_WIPED_OUT` are also enforced by the vault contract: if the API cannot read the vault's live state, it still returns calldata and the contract refuses on chain. `VAULT_MARKET_IMPAIRED` and `VAULT_RECOVERY_PENDING` are the API's own checks. [Get Vault](/endpoints/vaults/get-vault) shows both in `onChain.impairment`.
+
+## Failed reads
+
+The chain state on [Get Vault](/endpoints/vaults/get-vault) carries `readFailed`. When it is `true` the figures are absent, not zero: keep your last verified values on screen and retry. A vault whose read failed still holds every deposit it held a minute ago.
+
+## Rate limits
+
+| Limit | Applies to |
+|---|---|
+| 200 per minute | Every request made with the key, on every product |
+| 100 per minute | Every vault read |
+| 10 per minute | Every vault write, confirms included |
+
+Each budget is counted per API key across every endpoint that carries it. Exceeding a limit answers `429 RATE_LIMIT_EXCEEDED` with a `Retry-After` header in seconds. See [Rate Limits](/endpoints/rate-limits).
+
+## Credits
+
+Vault requests draw on your instance's monthly API credit allowance, billed against the lending service, exactly as described for [lending](/endpoints/lending/introduction#credits).
