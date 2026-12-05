@@ -1,0 +1,282 @@
+---
+title: 'Set Function Permissions'
+api: 'POST /lending-external-securities-v2/api/markets/{marketId}/permissions'
+description: 'Build the transactions that grant or revoke single-function permissions on a market and its router, and confirm them'
+---
+
+Builds the transactions that grant or revoke function permissions for one wallet. A function permission lets that wallet call one operational function of the market or its liquidation router without holding the role that normally calls it. [Get Function Permissions](/endpoints/lending/get-permissions) lists every delegable function and who holds one.
+
+The endpoint never submits anything. Each change is one `grantRole` or `revokeRole` transaction on the contract that owns the function, signed by a wallet that holds that contract's `DEFAULT_ADMIN_ROLE`. After they mine, send `confirmWith.body` with `txHashes` to verify them and record the audit trail. It lists only the keys that change: a key resent from the original request that did not change comes back in `missing`.
+
+<Warning>
+  Permissions marked `critical` reach the parts of a market a lender of record usually keeps to itself. They cover the identity registers, approve-only loans, the realization path of seized collateral, write-offs and returning collateral to a borrower. The build carries one `CRITICAL_PERMISSION` warning that names each critical grant and what it reaches. Read it before anyone signs.
+</Warning>
+
+What the build checks before it returns anything:
+
+- The market has a lender of record. Otherwise `MARKET_PENDING_CURATOR`, because nobody holds the admin role yet. This is checked first, and skipped when the market's state cannot be read.
+- Every key names a delegable function. Otherwise `UNKNOWN_PERMISSION`.
+- No key is granted and revoked at once, and at most 32 change in one request.
+- A grant lands only on a contract whose implementation honours function permissions. On an older implementation the grant is refused with `UPGRADE_REQUIRED` until its admin [upgrades](/endpoints/lending/upgrade-market) it. A revoke is always possible.
+- A wallet that holds `LIQUIDATOR_ROLE` on the market is refused every market function permission grant with `LIQUIDATOR_CONFIGURATION_REFUSED`, so realization stays separate from configuration. Revoking from it, and router permissions, are not affected.
+- With `signerAddress`, that wallet must hold `DEFAULT_ADMIN_ROLE` on every contract a step touches. Otherwise `SIGNER_NOT_ADMIN`. When the admin check cannot be read, the build goes through and `signerHolds` reads `null`.
+
+A permission the wallet already holds, or a revoke of one it does not hold, is not built: it is listed in `unchanged`.
+
+## Path Parameters
+
+<ParamField path="marketId" type="string" required>The market's record ID, as `id` on [List Markets](/endpoints/lending/list-markets), not its contract address. At most 100 characters.</ParamField>
+
+## Body Parameters
+
+<ParamField body="account" type="string" required>
+  The wallet that receives or loses the permissions, as a 0x-prefixed 40-character hex address other than the zero address. A mixed-case address must carry a valid checksum. Required when confirming too.
+</ParamField>
+
+<ParamField body="grant" type="string[]">
+  Permission keys to grant, for example `["setReserveRatio"]`. At most 32 entries. Defaults to none.
+</ParamField>
+
+<ParamField body="revoke" type="string[]">
+  Permission keys to revoke. At most 32 entries. Defaults to none. `grant` and `revoke` together must name at least one key, and at most 32.
+</ParamField>
+
+<ParamField body="signerAddress" type="string">
+  The wallet that will sign, as a 0x-prefixed 40-character hex address. When given, the build is refused when it is known not to hold `DEFAULT_ADMIN_ROLE` on a contract a step touches. A zero address or an invalid checksum is ignored, as if it were not sent. Not used when confirming.
+</ParamField>
+
+<ParamField body="txHashes" type="string[]">
+  Hashes of the mined transactions, 1 to 32, each a 0x-prefixed 64-character hex string. Send them with the same `account` and the `grant` and `revoke` lists from `confirmWith.body` to confirm. Omit them to build.
+</ParamField>
+
+<ParamField body="txHash" type="string">
+  A single hash, accepted in place of `txHashes` when only one transaction was needed.
+</ParamField>
+
+## Response Fields
+
+### Build
+
+<ResponseField name="data" type="object">
+  <Expandable>
+    <ResponseField name="requiresUserAction" type="boolean">`true` when at least one transaction must be signed.</ResponseField>
+    <ResponseField name="action" type="string">`SIGN_TRANSACTIONS`, or `null` when nothing changes.</ResponseField>
+    <ResponseField name="account" type="string">The wallet, checksummed.</ResponseField>
+    <ResponseField name="steps" type="object[]">
+      One unsigned transaction per change, in order: grants first, then revokes.
+      <Expandable>
+        <ResponseField name="to" type="string">The market or router address.</ResponseField>
+        <ResponseField name="data" type="string">The `grantRole` or `revokeRole` calldata.</ResponseField>
+        <ResponseField name="value" type="string">Always `0`.</ResponseField>
+        <ResponseField name="functionName" type="string">`grantRole` or `revokeRole`.</ResponseField>
+        <ResponseField name="contract" type="string">`market` or `router`.</ResponseField>
+        <ResponseField name="permission" type="string">The permission key.</ResponseField>
+        <ResponseField name="permissionId" type="string">The role ID on chain.</ResponseField>
+        <ResponseField name="functionSignature" type="string">The function the permission opens.</ResponseField>
+        <ResponseField name="action" type="string">`grant` or `revoke`.</ResponseField>
+        <ResponseField name="description" type="string">The step in words, naming the authority that signs it.</ResponseField>
+      </Expandable>
+    </ResponseField>
+    <ResponseField name="unchanged" type="object[]">`{ key, action }` for each requested change the wallet is already in.</ResponseField>
+    <ResponseField name="warnings" type="object[]">
+      `{ code, message }`, with `permissions` or `permission` where it applies. `CRITICAL_PERMISSION` names each critical grant and what it reaches. `EXTENSION_FOUR_EYES` means the wallet would both propose and confirm term extensions, so no second person reviews one. `ROLE_ALREADY_COVERS` means the wallet already holds the base role that calls the function.
+    </ResponseField>
+    <ResponseField name="after" type="string[]">The wallet's permissions once every step has landed.</ResponseField>
+    <ResponseField name="requiredSigners" type="object">
+      One entry per contract a step touches: `{ authority, contractAddress, signerHolds, walletsOfThisInstance, readable }`. `authority` is `market DEFAULT_ADMIN_ROLE` or `router DEFAULT_ADMIN_ROLE`. `signerHolds` answers for `signerAddress`, and is `null` without it or when the admin check could not be read. `walletsOfThisInstance` lists the verified wallets of your instance that can sign.
+    </ResponseField>
+    <ResponseField name="confirm" type="object">`{ field: "txHashes", body: { account, grant, revoke } }`. The lists hold only the keys that change.</ResponseField>
+    <ResponseField name="confirmWith" type="object">`{ endpoint, field, body }`: this endpoint, `txHashes`, and the body to send back with the hashes.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+### Confirm
+
+<ResponseField name="data" type="object">
+  <Expandable>
+    <ResponseField name="confirmed" type="boolean">`true` when every requested change was found in the receipts.</ResponseField>
+    <ResponseField name="account" type="string">The wallet, checksummed.</ResponseField>
+    <ResponseField name="verified" type="object[]">
+      Each change found: `{ action, permission, permissionId, functionSignature, contract, contractAddress, txHash, sender }`. `sender` is the admin wallet that signed it.
+    </ResponseField>
+    <ResponseField name="missing" type="object[]">`{ action, key }` for each requested change no receipt carries.</ResponseField>
+    <ResponseField name="audited" type="string[]">The permissions newly written to the audit log by this call. A change confirmed twice is logged once.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+The confirm call reads each receipt and matches the `RoleGranted` and `RoleRevoked` events on the market and router against the request: the permission, the contract and the wallet. A change that is not in the receipts is listed in `missing`, not refused. It does not check whether the market has a lender of record.
+
+<RequestExample>
+```bash cURL
+curl -X POST "https://api.trusset.org/lending-external-securities-v2/api/markets/{marketId}/permissions" \
+  -H "X-API-Key: trusset_your_key_here" \
+  -H "Content-Type: application/json" \
+  -d '{"account": "0x5C3B19A4E7D20F86B1c94a3E7d02f5b8C61E9a47", "grant": ["setReserveRatio", "settleLiquidation"]}'
+```
+```typescript TypeScript
+const url = `https://api.trusset.org/lending-external-securities-v2/api/markets/${marketId}/permissions`;
+const headers = {
+  'X-API-Key': 'trusset_your_key_here',
+  'Content-Type': 'application/json'
+};
+const body = { account: deskWallet, grant: ['setReserveRatio', 'settleLiquidation'], signerAddress: await adminWallet.getAddress() };
+const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });
+const { data } = await res.json();
+if (data.requiresUserAction) {
+  const txHashes = [];
+  for (const step of data.steps) {
+    const tx = await adminWallet.sendTransaction({ to: step.to, data: step.data, value: step.value });
+    await tx.wait();
+    txHashes.push(tx.hash);
+  }
+  await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ ...data.confirmWith.body, txHashes })
+  });
+}
+```
+</RequestExample>
+
+<ResponseExample>
+```json Build Response
+{
+  "success": true,
+  "data": {
+    "requiresUserAction": true,
+    "action": "SIGN_TRANSACTIONS",
+    "account": "0x5C3B19A4E7D20F86B1c94a3E7d02f5b8C61E9a47",
+    "steps": [
+      {
+        "to": "0x70a0e25c7b768b87e658348b3b577678a173e038",
+        "data": "0x2f2ff15d8b4f3b2c000000000000000000000000000000000000000000000000000000000000000000000000000000005c3b19a4e7d20f86b1c94a3e7d02f5b8c61e9a47",
+        "value": "0",
+        "functionName": "grantRole",
+        "contract": "market",
+        "permission": "setReserveRatio",
+        "permissionId": "0x8b4f3b2c00000000000000000000000000000000000000000000000000000000",
+        "functionSignature": "setReserveRatio(uint256)",
+        "action": "grant",
+        "description": "Grant the setReserveRatio permission to 0x5C3B19A4E7D20F86B1c94a3E7d02f5b8C61E9a47 on the market (requires its DEFAULT_ADMIN_ROLE)"
+      },
+      {
+        "to": "0x9d41c7e2a05b38f6d1e47a29c3b08e65f2d1a7c4",
+        "data": "0x2f2ff15d52f2d4e0000000000000000000000000000000000000000000000000000000000000000000000000000000005c3b19a4e7d20f86b1c94a3e7d02f5b8c61e9a47",
+        "value": "0",
+        "functionName": "grantRole",
+        "contract": "router",
+        "permission": "settleLiquidation",
+        "permissionId": "0x52f2d4e000000000000000000000000000000000000000000000000000000000",
+        "functionSignature": "settleLiquidation(uint256,uint256)",
+        "action": "grant",
+        "description": "Grant the settleLiquidation permission to 0x5C3B19A4E7D20F86B1c94a3E7d02f5b8C61E9a47 on the router (requires its DEFAULT_ADMIN_ROLE)"
+      }
+    ],
+    "unchanged": [],
+    "warnings": [],
+    "after": ["setReserveRatio", "settleLiquidation"],
+    "requiredSigners": {
+      "market": {
+        "authority": "market DEFAULT_ADMIN_ROLE",
+        "contractAddress": "0x70A0E25c7b768B87e658348B3b577678A173E038",
+        "signerHolds": true,
+        "walletsOfThisInstance": ["0x4E91A7C05D3b62F18A0c94E7DB2358f1C60a4e93"],
+        "readable": true
+      },
+      "router": {
+        "authority": "router DEFAULT_ADMIN_ROLE",
+        "contractAddress": "0x9D41c7E2A05b38F6D1E47A29C3b08E65f2D1A7c4",
+        "signerHolds": true,
+        "walletsOfThisInstance": ["0x4E91A7C05D3b62F18A0c94E7DB2358f1C60a4e93"],
+        "readable": true
+      }
+    },
+    "confirm": {
+      "field": "txHashes",
+      "body": {
+        "account": "0x5C3B19A4E7D20F86B1c94a3E7d02f5b8C61E9a47",
+        "grant": ["setReserveRatio", "settleLiquidation"],
+        "revoke": []
+      }
+    },
+    "confirmWith": {
+      "endpoint": "POST /lending-external-securities-v2/api/markets/cm4x9k2p70001lending0001/permissions",
+      "field": "txHashes",
+      "body": {
+        "account": "0x5C3B19A4E7D20F86B1c94a3E7d02f5b8C61E9a47",
+        "grant": ["setReserveRatio", "settleLiquidation"],
+        "revoke": []
+      }
+    }
+  }
+}
+```
+```json Confirmed Response
+{
+  "success": true,
+  "data": {
+    "confirmed": true,
+    "account": "0x5C3B19A4E7D20F86B1c94a3E7d02f5b8C61E9a47",
+    "verified": [
+      {
+        "action": "grant",
+        "permission": "setReserveRatio",
+        "permissionId": "0x8b4f3b2c00000000000000000000000000000000000000000000000000000000",
+        "functionSignature": "setReserveRatio(uint256)",
+        "contract": "market",
+        "contractAddress": "0x70a0e25c7b768b87e658348b3b577678a173e038",
+        "txHash": "0x9f2c41d8b7e05a3164c2870fbd935e1a4c7802db6135ea9048f7c21b5d3ea41b",
+        "sender": "0x4e91a7c05d3b62f18a0c94e7db2358f1c60a4e93"
+      },
+      {
+        "action": "grant",
+        "permission": "settleLiquidation",
+        "permissionId": "0x52f2d4e000000000000000000000000000000000000000000000000000000000",
+        "functionSignature": "settleLiquidation(uint256,uint256)",
+        "contract": "router",
+        "contractAddress": "0x9d41c7e2a05b38f6d1e47a29c3b08e65f2d1a7c4",
+        "txHash": "0x4b81e0c7d2a95f3618e47c0b2d9a51f6e3c8072d4a19be65f0c3d82a7e1b5c94",
+        "sender": "0x4e91a7c05d3b62f18a0c94e7db2358f1c60a4e93"
+      }
+    ],
+    "missing": [],
+    "audited": ["setReserveRatio", "settleLiquidation"]
+  }
+}
+```
+```json Error - Liquidator
+{
+  "success": false,
+  "error": {
+    "code": "LIQUIDATOR_CONFIGURATION_REFUSED",
+    "message": "This wallet holds the liquidator role. Market functions are never delegated to the liquidator, so realization stays separate from configuration.",
+    "details": { "refused": ["setReserveRatio"] }
+  }
+}
+```
+</ResponseExample>
+
+## Error Codes
+
+| Code | HTTP | Cause |
+|---|---|---|
+| `VALIDATION_ERROR` | `400` | `account` is missing or malformed, or `signerAddress` is malformed. Or a list has more than 32 entries, an empty entry or one longer than 64 characters. Or `txHashes` is empty or has more than 32 entries, or a hash is malformed |
+| `INVALID_ADDRESS` | `400` | `account` is the zero address, or mixed case with an invalid checksum |
+| `UNKNOWN_PERMISSION` | `400` | A key is not a delegable function on this market. `details` carries `field` and `key` |
+| `NO_CHANGES` | `400` | Neither `grant` nor `revoke` names a key |
+| `TOO_MANY_CHANGES` | `400` | `grant` and `revoke` together name more than 32 keys |
+| `CONFLICTING_CHANGES` | `400` | A key is in both `grant` and `revoke` |
+| `TX_REVERTED` | `400` | A confirmed transaction reverted. `details.txHash` names it |
+| `NO_MARKET_ADDRESS` | `400` | The market has no on-chain address yet |
+| `MISSING_MARKET_ID` | `400` | `marketId` is longer than 100 characters |
+| `MARKET_NOT_FOUND` | `404` | No market with this ID on your instance |
+| `TX_NOT_FOUND` | `404` | A confirmed transaction is not found or not mined yet. `details.txHash` names it |
+| `MARKET_PENDING_CURATOR` | `409` | The market has no lender of record yet, so nobody holds the admin role. Skipped when confirming |
+| `NO_ROUTER` | `409` | A router permission was requested and no liquidation router is on record. `details.contracts` names it |
+| `UPGRADE_REQUIRED` | `409` | A grant on a contract whose implementation does not honour function permissions. `details.contract` names it. Revokes still work |
+| `LIQUIDATOR_CONFIGURATION_REFUSED` | `409` | A market permission grant was requested for a wallet that holds `LIQUIDATOR_ROLE`. `details.refused` lists the keys |
+| `SIGNER_NOT_ADMIN` | `409` | `signerAddress` is read as not holding `DEFAULT_ADMIN_ROLE` on a contract a step touches. `details` carries `contracts` and `requiredSigners` |
+| `RATE_LIMIT_EXCEEDED` | `429` | More than 10 writes in the minute |
+| `GENERATION_UNREADABLE` | `503` | Whether a contract a grant targets honours function permissions could not be read. `details.contract` names it. Revokes are not affected. Retry shortly |
+| `ROLES_UNREADABLE` | `503` | The wallet's current roles and permissions could not be read. Retry shortly |
+| `MARKET_STATE_UNAVAILABLE` | `503` | The market could not be read to find its liquidation router, and none is recorded. Retry shortly |

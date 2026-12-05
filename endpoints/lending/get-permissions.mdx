@@ -1,0 +1,181 @@
+---
+title: 'Get Function Permissions'
+api: 'GET /lending-external-securities-v2/api/markets/{marketId}/permissions'
+description: 'Read which single functions of the market and its router are delegated, and to whom'
+---
+
+Returns the function permissions of a market and its liquidation router. A function permission lets one wallet call one operational function, such as `setReserveRatio` or `settleLiquidation`, without holding the role that normally calls it. The contract's admin grants it with `grantRole`, using the function selector as the role ID. Role administration and upgrades are never delegated. [Set Function Permissions](/endpoints/lending/set-permissions) builds the grants and revokes.
+
+Every figure is read from the chain. The response carries the full catalogue of delegable functions, the wallets known to hold one, and, when you pass `account`, everything that wallet holds.
+
+A market function permission and the liquidator role never meet on one wallet. A wallet that holds `LIQUIDATOR_ROLE` is refused market function permissions. [Set Access Role](/endpoints/operators/set-access-role) and [Set Liquidator Role](/endpoints/operators/set-liquidator-role) refuse the liquidator role to a wallet that holds one. That keeps realization separate from configuration. Router function permissions are not affected.
+
+## Path Parameters
+
+<ParamField path="marketId" type="string" required>The market's record ID, as `id` on [List Markets](/endpoints/lending/list-markets), not its contract address. At most 100 characters.</ParamField>
+
+## Query Parameters
+
+<ParamField query="account" type="string">
+  A wallet to read in full, as a 0x-prefixed 40-character hex address. Send it checksummed or all lowercase: a mixed-case address must carry a valid checksum. Its permissions and roles come back in `account`, and it is added to the wallets checked for `holders` while there is room.
+</ParamField>
+
+## Response Fields
+
+<ResponseField name="data" type="object">
+  <Expandable>
+    <ResponseField name="family" type="string">Always `v2` on these markets.</ResponseField>
+    <ResponseField name="contracts" type="object">
+      One entry each for `market` and `router`.
+      <Expandable>
+        <ResponseField name="address" type="string">The contract address. The router is read from the market when none is recorded; when it cannot be found either way, the request fails with `MARKET_STATE_UNAVAILABLE`.</ResponseField>
+        <ResponseField name="implementation" type="string">The implementation the proxy runs, or `null` when it could not be read.</ResponseField>
+        <ResponseField name="supported" type="boolean">`true` when the implementation honours function permissions. `false` when it needs an [upgrade](/endpoints/lending/upgrade-market) first. `null` when this could not be read or the contract has no address.</ResponseField>
+        <ResponseField name="adminWalletsOfThisInstance" type="string[]">The verified wallets of your instance that hold `DEFAULT_ADMIN_ROLE` on the contract. They sign grants and revokes on it.</ResponseField>
+        <ResponseField name="adminsReadable" type="boolean">`false` when the admin check could not be read, or the contract has no address.</ResponseField>
+      </Expandable>
+    </ResponseField>
+    <ResponseField name="catalogue" type="object[]">
+      Every function that can be delegated on this market: 15 on the market, 9 on the router.
+      <Expandable>
+        <ResponseField name="key" type="string">The name to pass in `grant` or `revoke`, for example `setReserveRatio`.</ResponseField>
+        <ResponseField name="contract" type="string">`market` or `router`.</ResponseField>
+        <ResponseField name="functionSignature" type="string">The Solidity signature of the function.</ResponseField>
+        <ResponseField name="selector" type="string">The 4-byte function selector.</ResponseField>
+        <ResponseField name="permissionId" type="string">The role ID granted on chain: the selector padded to 32 bytes.</ResponseField>
+        <ResponseField name="baseRole" type="string">The role that calls the function without a permission: `ISSUER_ROLE`, `DEFAULT_ADMIN_ROLE`, `ISSUER_ROLE or DEFAULT_ADMIN_ROLE`, or `OPERATOR_ROLE`.</ResponseField>
+        <ResponseField name="group" type="string">One of `risk`, `terms`, `extensions`, `liquidity`, `compliance`, `reserve`, `reporting`, `realization` or `workout`.</ResponseField>
+        <ResponseField name="groupLabel" type="string">The group as a label, for example `Risk parameters`.</ResponseField>
+        <ResponseField name="risk" type="string">`standard`, `elevated` or `critical`.</ResponseField>
+        <ResponseField name="label" type="string">What the function does, for example `Set the reserve ratio`.</ResponseField>
+      </Expandable>
+    </ResponseField>
+    <ResponseField name="holders" type="object[]">
+      The wallets found holding at least one permission, each with `account`, `permissions` and `inactivePermissions`. A permission is inactive when it is held on a contract whose implementation does not honour it yet, or when whether it does could not be read. It takes effect the moment the upgrade lands.
+    </ResponseField>
+    <ResponseField name="holdersComplete" type="boolean">
+      `true` only when the list is known to be complete. The candidates are the wallets in the indexed history of the 24 permission role IDs, then the verified wallets of your instance, then `account`. The list is cut at 60, so `account` is the first to drop. It reads `false` when the role history is not indexed on this network or a query to it failed. It also reads `false` when there were more than 60 candidates, a read failed, or a contract's support could not be read. `false` means `holders` may miss a wallet.
+    </ResponseField>
+    <ResponseField name="account" type="object">
+      `null` without the `account` query. Otherwise `{ address, failed, permissions, inactivePermissions, roles }`. `roles` reads the base roles: `market` with `DEFAULT_ADMIN_ROLE`, `ISSUER_ROLE`, `LIQUIDATOR_ROLE` and `GUARDIAN_ROLE`, `router` with `DEFAULT_ADMIN_ROLE` and `OPERATOR_ROLE`. `failed: true` means the read did not complete: then `permissions` is empty and `roles` is `{}`. It is also `true` when the holdings were read but a contract's support could not be, and then `permissions` and `roles` are filled in.
+    </ResponseField>
+    <ResponseField name="maxChanges" type="number">The most permissions one request can change: `32`.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+## Delegable functions
+
+| Contract | Group | `key` | Base role | Risk |
+|---|---|---|---|---|
+| Market | Risk parameters | `setConfig` | `ISSUER_ROLE` | Elevated |
+| Market | Loan terms | `setTermConfig` | `ISSUER_ROLE` | Elevated |
+| Market | Liquidity | `setReserveRatio` | `ISSUER_ROLE` | Standard |
+| Market | Term extensions | `proposeExtension` | `ISSUER_ROLE` | Standard |
+| Market | Term extensions | `confirmExtension` | `DEFAULT_ADMIN_ROLE` | Elevated |
+| Market | Term extensions | `applyExtension` | `ISSUER_ROLE` or `DEFAULT_ADMIN_ROLE` | Standard |
+| Market | Term extensions | `cancelExtension` | `ISSUER_ROLE` or `DEFAULT_ADMIN_ROLE` | Standard |
+| Market | Term extensions | `setAllowExtension` | `DEFAULT_ADMIN_ROLE` | Elevated |
+| Market | Liquidity | `setVaultLiquidity` | `DEFAULT_ADMIN_ROLE` | Elevated |
+| Market | Liquidity | `deregisterVault` | `DEFAULT_ADMIN_ROLE` | Elevated |
+| Market | Compliance gates | `setIdentityGates` | `DEFAULT_ADMIN_ROLE` | Critical |
+| Market | Compliance gates | `setLoanApprovals` | `DEFAULT_ADMIN_ROLE` | Critical |
+| Market | Reserve | `setInsuranceFund` | `DEFAULT_ADMIN_ROLE` | Standard |
+| Market | Reporting | `pokeSnapshot` | `ISSUER_ROLE` or `DEFAULT_ADMIN_ROLE` | Standard |
+| Market | Workout | `handleLiquidationTimeout` | `DEFAULT_ADMIN_ROLE` | Critical |
+| Router | Realization | `withdrawCollateralForSale` | `OPERATOR_ROLE` | Elevated |
+| Router | Realization | `reportPartialSale` | `OPERATOR_ROLE` | Elevated |
+| Router | Realization | `settleLiquidation` | `OPERATOR_ROLE` | Elevated |
+| Router | Realization | `batchSettleLiquidations` | `OPERATOR_ROLE` | Elevated |
+| Router | Realization | `sellPending` | `OPERATOR_ROLE` | Elevated |
+| Router | Realization | `setRateLimit` | `DEFAULT_ADMIN_ROLE` | Standard |
+| Router | Realization | `setAtomicMode` | `DEFAULT_ADMIN_ROLE` | Critical |
+| Router | Workout | `writeOffLiquidation` | `DEFAULT_ADMIN_ROLE` | Critical |
+| Router | Workout | `returnCollateralToBorrower` | `DEFAULT_ADMIN_ROLE` | Critical |
+
+<RequestExample>
+```bash cURL
+curl "https://api.trusset.org/lending-external-securities-v2/api/markets/{marketId}/permissions?account=0x5C3B19A4E7D20F86B1c94a3E7d02f5b8C61E9a47" \
+  -H "X-API-Key: trusset_your_key_here"
+```
+```typescript TypeScript
+const params = new URLSearchParams({ account: deskWallet });
+const res = await fetch(
+  `https://api.trusset.org/lending-external-securities-v2/api/markets/${marketId}/permissions?${params}`,
+  { headers: { 'X-API-Key': 'trusset_your_key_here' } }
+);
+const { data } = await res.json();
+console.log(data.account.permissions, data.holdersComplete);
+```
+</RequestExample>
+
+<ResponseExample>
+```json Response
+{
+  "success": true,
+  "data": {
+    "family": "v2",
+    "contracts": {
+      "market": {
+        "address": "0x70A0E25c7b768B87e658348B3b577678A173E038",
+        "implementation": "0x2B7E4C19a0D35F86E1C94B3a7D02E5F8c61A9d47",
+        "supported": true,
+        "adminWalletsOfThisInstance": ["0x4E91A7C05D3b62F18A0c94E7DB2358f1C60a4e93"],
+        "adminsReadable": true
+      },
+      "router": {
+        "address": "0x9D41c7E2A05b38F6D1E47A29C3b08E65f2D1A7c4",
+        "implementation": "0x81D3F5a7c09e24B6d1f38a5C7e02B9d4f6A1C3E8",
+        "supported": true,
+        "adminWalletsOfThisInstance": ["0x4E91A7C05D3b62F18A0c94E7DB2358f1C60a4e93"],
+        "adminsReadable": true
+      }
+    },
+    "catalogue": [
+      {
+        "key": "setReserveRatio",
+        "contract": "market",
+        "functionSignature": "setReserveRatio(uint256)",
+        "selector": "0x8b4f3b2c",
+        "permissionId": "0x8b4f3b2c00000000000000000000000000000000000000000000000000000000",
+        "baseRole": "ISSUER_ROLE",
+        "group": "liquidity",
+        "groupLabel": "Liquidity",
+        "risk": "standard",
+        "label": "Set the reserve ratio"
+      }
+    ],
+    "holders": [
+      {
+        "account": "0x5C3B19A4E7D20F86B1c94a3E7d02f5b8C61E9a47",
+        "permissions": ["setReserveRatio"],
+        "inactivePermissions": []
+      }
+    ],
+    "holdersComplete": true,
+    "account": {
+      "address": "0x5C3B19A4E7D20F86B1c94a3E7d02f5b8C61E9a47",
+      "failed": false,
+      "permissions": ["setReserveRatio"],
+      "inactivePermissions": [],
+      "roles": {
+        "market": { "DEFAULT_ADMIN_ROLE": false, "ISSUER_ROLE": false, "LIQUIDATOR_ROLE": false, "GUARDIAN_ROLE": false },
+        "router": { "DEFAULT_ADMIN_ROLE": false, "OPERATOR_ROLE": false }
+      }
+    },
+    "maxChanges": 32
+  }
+}
+```
+</ResponseExample>
+
+The example shortens `catalogue` to one entry; the response carries all 24.
+
+## Error Codes
+
+| Code | HTTP | Cause |
+|---|---|---|
+| `INVALID_ADDRESS` | `400` | `account` is not a 0x-prefixed 40-character hex address |
+| `NO_MARKET_ADDRESS` | `400` | The market has no on-chain address yet |
+| `MISSING_MARKET_ID` | `400` | `marketId` is longer than 100 characters |
+| `MARKET_NOT_FOUND` | `404` | No market with this ID on your instance |
+| `MARKET_STATE_UNAVAILABLE` | `503` | The market could not be read to find its liquidation router, and none is recorded. Retry shortly |
