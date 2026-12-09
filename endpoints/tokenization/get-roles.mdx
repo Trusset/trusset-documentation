@@ -1,0 +1,134 @@
+---
+title: 'Get Token Roles'
+api: 'GET /external-tokens/api/{tokenAddress}/roles'
+description: 'Every address the token contract gives a role, read from the chain'
+---
+
+Lists every address that holds a role on an imported token, grouped by what the role lets it do. A lender of record reads this to see who can mint, burn, freeze, pause, force a transfer, change the investor registry or the transfer rules, or replace the token code.
+
+The read starts when the token is imported and is kept for ten minutes. A call after that returns the stored read and starts a new one in the background, so `stale` is `true` until it finishes.
+
+## What is read
+
+The token's own role model is read first, then the common patterns around it:
+
+- ERC-3643 T-REX v5: the access manager reached through `authority()`, its token domain, and the manager that governs upgrades.
+- ERC-3643 T-REX v4: owner and agents of the token, its identity registry, identity storage and compliance, and the owner of the implementation authority.
+- OpenZeppelin AccessControl, including enumerable members and the default admin rules.
+- Ownable owner and pending owner, ERC-1400 controllers, minters, and single holder getters such as master minter, pauser, blacklister and rescuer.
+- Proxy admin, beacon owner and implementation slots, including the legacy ZeppelinOS slots.
+
+Role history comes from the grant events since the contract was deployed. Every address found is then checked against the contract at one block, so a revoked role is not listed. Safe multisigs are recognised and report their signers and threshold.
+
+## Path Parameters
+
+<ParamField path="tokenAddress" type="string" required>The imported contract address.</ParamField>
+
+## Query Parameters
+
+<ParamField query="refresh" type="string">`1` or `true` reads the chain again now and waits up to 15 seconds for it. Counts against the write rate limit.</ParamField>
+
+## Response Fields
+
+<ResponseField name="data" type="object">
+  <Expandable>
+    <ResponseField name="tokenAddress" type="string">The token, checksummed.</ResponseField>
+    <ResponseField name="status" type="string">`READY` when a read exists, `READING` while the first read runs, `FAILED` when no read could be made, `UNSUPPORTED` when the network has no role reader.</ResponseField>
+    <ResponseField name="syncing" type="boolean">Whether a read is running now.</ResponseField>
+    <ResponseField name="stale" type="boolean">Whether the stored read is older than ten minutes.</ResponseField>
+    <ResponseField name="error" type="string">Why the last read failed, or `null`.</ResponseField>
+    <ResponseField name="roles" type="object">The read, or `null` before the first one finishes.
+      <Expandable>
+        <ResponseField name="readBlock" type="number">The block every holder was checked at.</ResponseField>
+        <ResponseField name="readAt" type="string">When the read finished.</ResponseField>
+        <ResponseField name="models" type="object[]">The role models found, each `{ key, label }`.</ResponseField>
+        <ResponseField name="coverage" type="object">`complete` is `true` once the grant history was read from deployment to `toBlock`.</ResponseField>
+        <ResponseField name="contracts" type="object">`accessManager`, `upgradeAccessManager`, `domain`, `identityRegistry`, `identityStorage`, `compliance`, and `upgrade` with its `mechanism`, `controller`, `governedBy` and `implementation`.</ResponseField>
+        <ResponseField name="holders" type="object[]">One entry per address, most powerful first.
+          <Expandable>
+            <ResponseField name="wallet" type="string">The address.</ResponseField>
+            <ResponseField name="kind" type="string">`WALLET`, `CONTRACT`, or `SUITE` for the token's own contracts, which act only through the token.</ResponseField>
+            <ResponseField name="safe" type="object">`{ threshold, ownerCount, owners }` when the address is a Safe, otherwise `null`.</ResponseField>
+            <ResponseField name="power" type="string">The strongest power held: `ADMIN`, `UPGRADE`, `AGENT`, `REGISTRY`, `COMPLIANCE` or `OTHER`.</ResponseField>
+            <ResponseField name="roles" type="object[]">Each role: `key`, `label`, `power`, `can` (what it allows), `scope` and `pending` for a transfer not yet accepted.</ResponseField>
+            <ResponseField name="suggestedRoles" type="string[]">The [asset participant](/endpoints/lending/asset-participants) roles that fit this holder.</ResponseField>
+            <ResponseField name="relation" type="string">`YOUR_WALLET` for a verified wallet of your instance, `YOUR_MARKET` for one of your lending markets, otherwise absent.</ResponseField>
+          </Expandable>
+        </ResponseField>
+        <ResponseField name="counts" type="object">`holders`, `wallets`, `contracts`, `suiteContracts`, and `byPower` with the number of holders per power. Suite contracts are not counted as holders.</ResponseField>
+        <ResponseField name="warnings" type="object[]">Each `{ code, message }`: `PUBLIC_FUNCTION` when anyone may call a guarded function, `NO_ROLE_MODEL`, `PARTIAL_HISTORY`, `HISTORY_WINDOW`, `TOO_MANY_GRANTS`, `UNREADABLE`, `HOLDERS_TRUNCATED` or `ROLE_TRUNCATED`.</ResponseField>
+      </Expandable>
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<Note>
+  The same read is returned to a candidate lender of record as `collateralToken.roles` on [Get Queued Market](/endpoints/operators/get-queued-market), with `relation` set to `THIS_MARKET` for the market's own contracts. Name each holder as an asset participant so the lender sees who signed.
+</Note>
+
+<RequestExample>
+```bash cURL
+curl "https://api.trusset.org/external-tokens/api/0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f/roles" \
+  -H "X-API-Key: trusset_your_key_here"
+```
+```typescript TypeScript
+const roles = await trusset.tokens.roles(tokenAddress)
+
+if (roles.roles) {
+  for (const holder of roles.roles.holders.filter(h => h.kind !== 'SUITE')) {
+    console.log(holder.wallet, holder.power, holder.roles.map(r => r.label).join(', '))
+  }
+}
+```
+</RequestExample>
+
+<ResponseExample>
+```json Response
+{
+  "success": true,
+  "data": {
+    "tokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+    "status": "READY",
+    "syncing": false,
+    "stale": false,
+    "error": null,
+    "roles": {
+      "version": 1,
+      "tokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+      "network": "ETHEREUM",
+      "readBlock": 21876530,
+      "readAt": "2026-12-09T12:05:38.000Z",
+      "models": [{ "key": "TREX_V5", "label": "ERC-3643 T-REX v5 (access manager roles)" }, { "key": "PROXY", "label": "Upgradeable proxy" }],
+      "coverage": { "complete": true, "fromBlock": 21810044, "toBlock": 21876530, "windowed": false },
+      "contracts": {
+        "accessManager": "0x4c1f6E2a9B07d3581eA2c94F6b8D0a7E31f5c962",
+        "upgradeAccessManager": "0x7aD02e5C91b4F36E0c8a1B9f2E64d7053cB1e8A4",
+        "domain": 1,
+        "identityRegistry": "0x9e3c8A15f4d70b2681C5a3f9027d4bE8115C7d21",
+        "identityStorage": "0x41671526132D38bb05E940dA13D8EEbd04a272CE",
+        "compliance": "0x2b7Ff4E80a1c53D6970bC81dE4a5f0917Ac3d829",
+        "upgrade": { "mechanism": "BEACON", "controller": "0x3F8b2c71dE04A95e6C1a07B4f9d2E6538aC0b17D", "governedBy": "ACCESS_MANAGER", "accessManager": "0x7aD02e5C91b4F36E0c8a1B9f2E64d7053cB1e8A4", "implementation": "0x58E0f1C2a3B4d5E6f708192A3b4C5d6E7f809A1b" }
+      },
+      "holders": [
+        {
+          "wallet": "0x6B1e8D3a7C25f04E9b1A6c3D8e2F7a504B9c6D11",
+          "kind": "WALLET",
+          "suiteRole": null,
+          "safe": { "threshold": 2, "ownerCount": 3, "owners": ["0x1A2b3C4d5E6f708192A3b4C5d6E7f809A1b2C3d4", "0x2B3c4D5e6F708192A3b4C5d6E7f809A1b2C3d4E5", "0x3C4d5E6f708192A3b4C5d6E7f809A1b2C3d4E5f6"] },
+          "power": "ADMIN",
+          "powers": ["ADMIN", "AGENT"],
+          "roles": [
+            { "key": "TREX:OWNER", "label": "Owner", "power": "ADMIN", "can": "Sets the token rules, trusted issuers and compliance modules", "scope": "TOKEN", "pending": false },
+            { "key": "TREX:AGENT", "label": "Agent", "power": "AGENT", "can": "Registers investors and runs the agent operations", "scope": "TOKEN", "pending": false }
+          ],
+          "suggestedRoles": ["ISSUER", "TRANSFER_AGENT"],
+          "relation": "YOUR_WALLET"
+        }
+      ],
+      "counts": { "holders": 1, "wallets": 1, "contracts": 0, "suiteContracts": 1, "byPower": { "ADMIN": 1, "AGENT": 1, "REGISTRY": 0, "COMPLIANCE": 0, "UPGRADE": 0, "OTHER": 0 } },
+      "warnings": []
+    }
+  }
+}
+```
+</ResponseExample>
