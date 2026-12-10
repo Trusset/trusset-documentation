@@ -52,6 +52,10 @@ A collateral token can back several markets as long as they differ in collateral
   `FREEZE` or `CUSTODY`. See [Collateral modes](/endpoints/lending/introduction#collateral-modes). Cannot be changed after deployment.
 </ParamField>
 
+<ParamField body="payouts" type="string | object">
+  `CUSTODY` only. Deploys the market with a custody adapter that passes the collateral token's payouts through to the borrower. `DETECT` reads the token for a known payout interface, or name it as `{ asset, source, claimFunction }`. See [Payouts on a custody market](#payouts-on-a-custody-market). Cannot be changed after deployment.
+</ParamField>
+
 <ParamField body="priceSource" type="string" default="NAV">
   `NAV`, `MARKET`, `ORACLE` or `FIXED`. Cannot be changed after deployment.
 
@@ -186,6 +190,25 @@ A market with no term offering makes open-ended loans. Setting a duration, a ter
   Days after the due date before the term penalty applies. Integer, 1 to 30. Omitted on a market with terms, the contract applies its 3-day default. Sending it without `maxLoanDurationDays` or `terminalDueDate` is refused.
 </ParamField>
 
+On a `CUSTODY` market the pledged tokens sit with the adapter and cannot be redeemed while a loan runs, so every loan, grace included, must end before the collateral instrument matures. When the instrument record of this instance gives a maturity, a `terminalDueDate` later than the maturity less the grace period (3 days when none is named) is refused with `TERMINAL_DUE_AFTER_MATURITY`, and without a `terminalDueDate` the market is given that date, which `termOffering.terminalDueDateSource` reports. A maturity less than a day away is refused with `INSTRUMENT_MATURES_BEFORE_TERM`. When the maturity could not be read, or another instance asserted it, nothing is capped and `warnings` says so.
+
+## Payouts on a custody market
+
+In `CUSTODY` mode the borrower's tokens are held by the market's custody adapter, so any coupon, dividend or other payout the token makes while a loan runs is paid to the adapter. Deployed without `payouts`, the adapter keeps it and nothing passes it on, and `warnings` says so. With `payouts`, the market is deployed through the factory's `deployMarketWithPayouts`, whose adapter:
+
+- before every collateral move, claims what the payout source owes it in a gas-bounded call that cannot make the loan operation revert;
+- credits every payout that arrives to the open positions in proportion to their collateral, and to collateral held in escrow;
+- pays a borrower everything credited to them through [Claim Payouts](/endpoints/lending/claim-payouts), including after the loan closes, and shows it on [Get Payouts](/endpoints/lending/get-payouts);
+- refuses any claim that would move the pledged tokens, so a redemption cannot run while a loan is open.
+
+| `payouts` | Meaning |
+|---|---|
+| `DETECT` | Read the token. A token answering `stableEUR()` and `claimable(address)` is claimed with `claim()` and pays in the `stableEUR()` token. One answering `fundsToken()` and `withdrawableFundsOf(address)` (ERC-2222) is claimed with `withdrawFunds()`. Anything else is refused with `PAYOUT_SOURCE_NOT_DETECTED` |
+| `{ asset }` | Payouts are pushed to holders in `asset`, and the adapter credits what arrives |
+| `{ asset, source, claimFunction }` | Holders claim their payouts from `source` with `claimFunction`, which takes nothing or one address (the adapter passes its own), such as `claim()` or `claim(address)`. The function must exist in the bytecode at `source` |
+
+`asset` cannot be the collateral token, and `claimFunction` cannot be one that moves or approves tokens. A network whose lending factory does not yet carry `deployMarketWithPayouts` answers `503 FACTORY_UPGRADE_REQUIRED`; the issuer app offers payouts only where it does.
+
 ## Fee shares
 
 Every market pays its operator a fixed 8 percent and its distributors a fixed 5 percent of repaid interest, both taken after the 20 percent Trusset infrastructure fee. The factory holds both as constants and no party can change them. A deployment therefore carries no share offer, and a request that sends `operatorShareBps` is refused with `OPERATOR_SHARE_FIXED`.
@@ -235,12 +258,13 @@ Without `txHash`, the response is the unsigned factory transaction.
   <Expandable>
     <ResponseField name="action" type="string">`SIGN_TRANSACTION`.</ResponseField>
     <ResponseField name="transaction" type="object">Unsigned transaction, `{ to, data, value, chainId }`, addressed to the lending factory.</ResponseField>
-    <ResponseField name="functionName" type="string">`deployMarket`.</ResponseField>
+    <ResponseField name="functionName" type="string">`deployMarket`, or `deployMarketWithPayouts` when `payouts` was sent.</ResponseField>
+    <ResponseField name="payouts" type="object">Present when `payouts` was sent: the hook the adapter is deployed with, `{ asset, assetSymbol, assetDecimals, source, claimFunction, passesSelf, detectedAs, passThrough, fixedAtDeployment }`. `source` and `claimFunction` are null for pushed payouts, `detectedAs` (`CREDX` or `ERC2222`) is present only for `DETECT`, and `passThrough` says in words how payouts reach the borrower.</ResponseField>
     <ResponseField name="collateralTokenAddress" type="string">Collateral token, lowercased.</ResponseField>
     <ResponseField name="mode" type="string">`FREEZE` or `CUSTODY`.</ResponseField>
     <ResponseField name="priceSource" type="string">`NAV`, `MARKET`, `ORACLE` or `FIXED`.</ResponseField>
     <ResponseField name="fixedPrice" type="object">`FIXED` only. `{ priceWei, price, settlementSymbol, settlementCurrency, tokenCurrency, perWholeToken, neverStale, markDownOnly, oracleOwnerCanUpgrade, check }`. `check` carries `nominal`, `redemptionPct`, `expectedPrice`, `matchesNominal` and `acknowledgedMismatch`.</ResponseField>
-    <ResponseField name="warnings" type="array">`FIXED` only. Plain-language statements of what a fixed price means, and of an acknowledged or unchecked nominal. Show them before the deployment is signed.</ResponseField>
+    <ResponseField name="warnings" type="array">Plain-language statements to show before the deployment is signed. On a `FIXED` market, what a fixed price means and any acknowledged or unchecked nominal. On a `CUSTODY` market deployed without `payouts`, that any coupon, dividend, redemption or other payout the token makes while a loan runs goes to the custody adapter, and nothing on the market passes it on to the borrower. On a `CUSTODY` market whose instrument maturity could not be checked, that it was not.</ResponseField>
     <ResponseField name="attestedIdentifiedMembers" type="boolean">`true` when the request carried `attestIdentifiedMembers: true`. Absent otherwise.</ResponseField>
     <ResponseField name="externalOracle" type="object">The probed feed, `{ feedAddress, decimals, answer, updatedAt, shape }`. `shape` is `latestRoundData` or `legacy`. Present only for an `ORACLE` market.</ResponseField>
     <ResponseField name="borrowAsset" type="object">`{ address, symbol, decimals }` for the settlement asset the market will use.</ResponseField>
@@ -272,6 +296,8 @@ Without `txHash`, the response is the unsigned factory transaction.
         <ResponseField name="termGracePeriodSeconds" type="integer">The grace period in seconds. `0` when none was set.</ResponseField>
         <ResponseField name="terminalDueDate" type="integer">Unix seconds, or `null` when no terminal date was set.</ResponseField>
         <ResponseField name="graceDefaultApplies" type="boolean">`true` when terms are on and no grace period was named, so the contract's 3-day default applies.</ResponseField>
+        <ResponseField name="instrumentMaturityDate" type="string">`CUSTODY` only. The collateral instrument's recorded maturity, when there is one.</ResponseField>
+        <ResponseField name="terminalDueDateSource" type="string">`INSTRUMENT_MATURITY` when `terminalDueDate` was set from the instrument's maturity because none was sent.</ResponseField>
       </Expandable>
     </ResponseField>
     <ResponseField name="operatorShareBps" type="integer">The fixed operator share read from the factory, in basis points of interest left after the infrastructure fee. `800`.</ResponseField>
@@ -582,6 +608,12 @@ const { data: recorded } = await confirm.json();
 | `COLLATERAL_TOKEN_NOT_ERC20` | `400` | The token does not answer `balanceOf` and `decimals`, so the factory would refuse it |
 | `FREEZE_MODE_UNSUPPORTED_TOKEN` | `400` | `mode` is `FREEZE` but the token exposes no ERC-3643 freeze surface (`isAgent` and `getFrozenTokens`), or it is an ERC-7943 token. Deploy in `CUSTODY` mode instead |
 | `CUSTODY_MODE_EXCLUDED` | `400` | The factory excludes custody mode for this token. Deploy a `FREEZE` market instead |
+| `PAYOUTS_NEED_CUSTODY` | `400` | `payouts` was sent on a `FREEZE` market |
+| `INVALID_PAYOUTS` | `400` | `payouts` names the zero address or the collateral token as `asset`, `source` without `claimFunction` or the reverse, a `claimFunction` that takes anything but nothing or one address or that moves tokens, `source` equal to `asset`, an address without code, or an `asset` without `decimals()`. `details.field` names the field |
+| `PAYOUT_SOURCE_NOT_DETECTED` | `400` | `payouts` is `DETECT` and the token shows no known payout interface. Name `payouts` instead |
+| `PAYOUT_SOURCE_LACKS_FUNCTION` | `400` | `claimFunction` is not in the bytecode at `source` |
+| `TERMINAL_DUE_AFTER_MATURITY` | `400` | `CUSTODY` only. `terminalDueDate`, grace included, is after the collateral instrument matures. `details` carries `maturityDate` and `latestTerminalDueDate` |
+| `INSTRUMENT_MATURES_BEFORE_TERM` | `409` | `CUSTODY` only. The collateral instrument matures in less than a day plus the grace period. Deploy a `FREEZE` market instead |
 | `INVALID_BORROW_ASSET` | `400` | `borrowAssetAddress` is not a valid address |
 | `BORROW_ASSET_NOT_CONTRACT` | `400` | No deployed bytecode at `borrowAssetAddress` |
 | `BORROW_ASSET_NOT_ERC20` | `400` | `decimals()` or `balanceOf()` could not be read on the borrow asset |
@@ -619,6 +651,9 @@ const { data: recorded } = await confirm.json();
 | `FIXED_PRICE_CURRENCY_UNKNOWN` | `422` | `FIXED` only. The token's instrument record names no currency, or the settlement token's currency is not known. `details.missing` is `TOKEN` or `SETTLEMENT` |
 | `FIXED_PRICE_CURRENCY_MISMATCH` | `422` | `FIXED` only. The token's currency and the settlement token's currency differ |
 | `PROVIDER_UNAVAILABLE` | `503` | The collateral token could not be read on-chain, so no transaction was prepared |
+| `FACTORY_UPGRADE_REQUIRED` | `503` | `payouts` was sent and the lending factory on this network does not yet build payout adapters |
+| `FACTORY_READ_FAILED` | `503` | The lending factory could not be read to tell whether it builds payout adapters. Retry shortly |
+| `PAYOUT_DETECTION_FAILED` | `503` | The token or the named payout contracts could not be read. Retry shortly |
 | `IDENTITY_REGISTRY_UNREADABLE` | `503` | A named register could not be reached to check it. Retry shortly |
 | `STATE_UNAVAILABLE` | `503` | `MARKET` only. The verification profiles behind `identityRegistry` could not be read, so whether it qualifies as a professional gate is unknown and nothing was built. Retry shortly |
 | `ORACLE_FEED_UNVERIFIABLE` | `503` | The feed could not be checked right now. Retry shortly |

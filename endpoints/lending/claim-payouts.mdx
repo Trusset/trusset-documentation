@@ -1,0 +1,101 @@
+---
+title: 'Claim Payouts'
+api: 'POST /lending-external-securities-v2/api/positions/{marketId}/claim-payouts'
+description: 'Collect the payouts a custody adapter holds for a borrower'
+---
+
+Builds the transaction that pays a borrower the payouts the market's custody adapter collected for them, and reads the claim back once it is mined. This applies to `CUSTODY` markets deployed with [payouts](/endpoints/lending/deploy-market#payouts-on-a-custody-market). [Get Payouts](/endpoints/lending/get-payouts) shows what a claim pays.
+
+The transaction targets the custody adapter. `claimPayouts(refIds, to)` first collects what the payout source still owes the adapter, then pays everything accrued to the signing wallet on the listed loans, on its escrowed collateral and from loans that have closed. Only the wallet that holds the positions can claim them: the adapter refuses a loan reference held by another wallet with `NotRefHolder`. The build lists the borrower's open loans on this market for you.
+
+## Path Parameters
+
+<ParamField path="marketId" type="string" required>The market's record ID, as `id` on [List Markets](/endpoints/lending/list-markets). See [Market IDs](/endpoints/lending/list-markets#market-ids). Must be a `CUSTODY` market deployed with payouts.</ParamField>
+
+## Body Parameters
+
+<ParamField body="holderAddress" type="string">
+  The borrower wallet, `0x` followed by 40 hex characters. Required to build the claim, since it decides which loans the claim lists and is the wallet that must sign. Optional on the confirm: when supplied, only that wallet's claim is read back.
+</ParamField>
+
+<ParamField body="to" type="string">
+  Where the payouts are paid, `0x` followed by 40 hex characters. Defaults to `holderAddress`.
+</ParamField>
+
+<ParamField body="txHash" type="string">
+  Hash of the mined `claimPayouts` transaction, `0x` followed by 64 hex characters. Send it to read the claim back. Omit it to receive the calldata.
+</ParamField>
+
+A field this route does not take is refused with `400 UNKNOWN_FIELD`.
+
+The claim is checked before calldata is returned: a holder with nothing to claim gets `NO_PAYOUTS`, and a claim that would revert is refused with `PAYOUT_CLAIM_WOULD_REVERT` naming the contract error. The confirm reads the adapter's `PayoutsClaimed` event from the receipt, so a claim sent through a smart-contract wallet confirms the same way. Payouts are paid in their own token and are not booked into the loan's ledger.
+
+## Response Fields
+
+<ResponseField name="data" type="object">
+  <Expandable>
+    <ResponseField name="action" type="string">`SIGN_TRANSACTION` when `txHash` is omitted.</ResponseField>
+    <ResponseField name="transaction" type="object">Unsigned transaction, `{ to, data }`, targeting the custody adapter.</ResponseField>
+    <ResponseField name="functionName" type="string">`claimPayouts`.</ResponseField>
+    <ResponseField name="signer" type="string">The wallet that must sign, `holderAddress` lowercased.</ResponseField>
+    <ResponseField name="payTo" type="string">Where the payouts are paid.</ResponseField>
+    <ResponseField name="payoutAsset" type="object">`{ address, symbol, decimals }` of the payout token.</ResponseField>
+    <ResponseField name="claimable" type="string">What is credited to the holder now, before the claim collects from the payout source.</ResponseField>
+    <ResponseField name="openLoans" type="array">The loans the claim lists, as `{ loanId, collateralRef }`.</ResponseField>
+    <ResponseField name="pendingAtSource" type="string">What the payout source still owes the adapter for all open positions, collected and shared out first. Absent when payouts are pushed.</ResponseField>
+    <ResponseField name="confirmWith" type="object">`{ endpoint, field, body }`: this route, `txHash` as the field, and `holderAddress` in `body`.</ResponseField>
+    <ResponseField name="txHash" type="string">Transaction hash. Returned when confirming.</ResponseField>
+    <ResponseField name="blockNumber" type="integer">Block the claim was mined in. Returned when confirming.</ResponseField>
+    <ResponseField name="claims" type="array">Each `PayoutsClaimed` event in the transaction, as `{ holder, to, amountRaw, amount }`. Returned when confirming.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+<RequestExample>
+```bash cURL
+curl -X POST "https://api.trusset.org/lending-external-securities-v2/api/positions/{marketId}/claim-payouts" \
+  -H "X-API-Key: trusset_your_key_here" \
+  -H "Content-Type: application/json" \
+  -d '{"holderAddress": "0xabc7f1093d5e26b804a1c3f78de025916b47c0d3"}'
+```
+</RequestExample>
+
+<ResponseExample>
+```json Confirmed Response
+{
+  "success": true,
+  "data": {
+    "txHash": "0x74889e505a7f23e5fe576f64b1fa2fdd0325bf7df9dd1cee9452a8eeef495967",
+    "blockNumber": 9284113,
+    "payoutAsset": "0xb49891005da8069f59dfc0384b1dc29401d71223",
+    "claims": [
+      { "holder": "0xabc7f1093d5e26b804a1c3f78de025916b47c0d3", "to": "0xabc7f1093d5e26b804a1c3f78de025916b47c0d3", "amountRaw": "125000000000000000000", "amount": "125.0" }
+    ]
+  }
+}
+```
+```json Error - Nothing To Claim
+{
+  "success": false,
+  "error": {
+    "code": "NO_PAYOUTS",
+    "message": "The custody adapter owes 0xabc7f1093d5e26b804a1c3f78de025916b47c0d3 nothing yet: no payout has been credited to this holder's positions."
+  }
+}
+```
+</ResponseExample>
+
+## Error Codes
+
+| Code | HTTP | Cause |
+|---|---|---|
+| `HOLDER_REQUIRED` | `400` | No `holderAddress` on a build |
+| `INVALID_ADDRESS` | `400` | `to` is the zero address |
+| `NOT_CUSTODY_MODE` | `400` | The market is not a `CUSTODY` market with a custody adapter |
+| `NO_PAYOUT_PASS_THROUGH` | `409` | The market's custody adapter was deployed without payouts. An adapter cannot be changed after deployment |
+| `NO_PAYOUTS` | `400` | Nothing is credited to the holder, even after collecting from the payout source |
+| `PAYOUT_CLAIM_WOULD_REVERT` | `409` | Simulated from `holderAddress`, the claim reverts. The message names the contract error |
+| `PAYOUTS_UNREADABLE` | `503` | The adapter, the holder's loans or the claim simulation could not be read from the network. Retry |
+| `UNKNOWN_FIELD` | `400` | The body carries a field other than `holderAddress`, `to` and `txHash` |
+| `TX_WRONG_TARGET` | `400` | The confirmed transaction emitted no `PayoutsClaimed` event from this market's custody adapter |
+| `TX_NOT_VERIFIED` | `400` | `holderAddress` was supplied with `txHash`, and the transaction claims nothing for that address |
+| `MARKET_NOT_FOUND` | `404` | No market with this ID on your instance |
