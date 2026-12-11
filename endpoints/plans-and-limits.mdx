@@ -1,0 +1,122 @@
+---
+title: 'Plans and Limits'
+description: 'What each plan includes, how the API enforces it and how a refusal reads'
+---
+
+Every account is on one plan: Free, Pro, Scale or Enterprise. The plan sets the monthly API credits and the storage of each instance, how many instances the account can hold, how many of some records an instance can create on Free, and which features the API serves. The Issuer Portal shows the plans and your current one under Profile, Plans.
+
+A plan that has ended counts as Free until it is renewed. Nothing is removed when a plan ends or a limit is reached: records already created stay, keep working and stay readable. Only creating more is refused.
+
+## Usage
+
+| | Free | Pro | Scale | Enterprise |
+|---|---|---|---|---|
+| API calls a month, per instance | 50,000 | 500,000 | 5,000,000 | Agreed with Trusset |
+| Storage, per instance | 64 MB | 2 GB | 10 GB | Agreed with Trusset |
+| Development instances, per account | 2 | 5 | 5 | Agreed with Trusset |
+| Production instances, per account | 2 | 5 | 5 | Agreed with Trusset |
+
+Credits are counted from the 1st of each month (UTC), one credit per request. When they are used up the API answers `402 CREDIT_LIMIT_EXCEEDED`.
+
+When an instance has used its storage, the API refuses `POST`, `PUT` and `PATCH` requests with `402 STORAGE_LIMIT_EXCEEDED` before a credit is spent. `GET` and `DELETE` requests still work, so you can read and remove data to write again.
+
+Instances are created in the Issuer Portal. A production instance also needs approval by Trusset. Until an Enterprise agreement says otherwise, the API applies the Scale numbers.
+
+## Limits on Free
+
+On Free, each instance can create the following. From Pro there is no limit on any of them.
+
+| Limit | Free | What counts |
+|---|---|---|
+| Customers | 50 | Customers that are not archived. Archiving one frees a place |
+| Direct verifications | 20 | Every verification run, also when the customer is deleted later. A batch counts each wallet in it |
+| ID links | 10 | Every ID link created, also links that were revoked or expired |
+| Asset setups | 3 | Security tokens, commodity tokens and equity share classes set up on the instance |
+| Asset imports | 3 | Active imports of external tokens, stock tokens as a sub-issuer and Tether Gold |
+| Market creations | 1 | Lending markets, NFT lending markets, seller financing markets and order books created on the instance |
+| Market imports | 1 | Lending markets taken over as lender or controller, asset register imports and active order book imports |
+| Vaults | 1 | Vaults and vault groups that are not archived. A vault inside a group counts with its group |
+| Webhooks | 3 | Every kind together: customer, pledge, security token and address activity webhooks, and stock exchange partners |
+
+The check runs on the step that builds the transaction or creates the record, never on the confirm step, so you never sign a transaction that a confirm then refuses. A batch that does not fit is refused as a whole, and the message says how many more do not fit. A bulk customer import refuses only the rows past the limit.
+
+These limits apply on every plan:
+
+| Limit | Free | Pro | Scale |
+|---|---|---|---|
+| API keys, per instance | 10 | 10 | 10 |
+| Issuer wallets, per instance | 10 | 10 | 10 |
+| Customer webhooks, per instance | counted in the 3 | 10 | 10 |
+| Pledge webhooks, per instance | counted in the 3 | 10 | 10 |
+| Security token webhooks, per instance | counted in the 3 | 100 | 100 |
+| Liquidation bots, per instance | not included | 5 | 5 |
+
+## Features by plan
+
+| Feature | From | Endpoints that need it |
+|---|---|---|
+| Analytics | Pro | [Get Cashflows](/endpoints/lending/get-cashflows) |
+| Register Directory | Pro | [List Asset Registers](/endpoints/asset-register/list-registers) |
+| Lending documents | Pro | [Upload Public Document](/endpoints/lending/upload-legal-document), [Record Document](/endpoints/lending/record-legal-document), [Stage Loan Document](/endpoints/lending/stage-loan-document), [Record Staged Document](/endpoints/lending/record-staged-document) |
+| Liquidation bots | Pro | [Deploy Liquidation Bot](/endpoints/lending/deploy-bot), and making an archived bot active again |
+| Operator Directory | Pro | Picking a lender or controller from the operator directory in the Issuer Portal |
+| Lending hooks | Scale | [Create Hook](/endpoints/lending/create-hook), [Update Hook](/endpoints/lending/update-hook), [Toggle Hook](/endpoints/lending/toggle-hook), [Rotate Hook Secret](/endpoints/lending/rotate-hook-secret), [Execute Hook](/endpoints/lending/execute-hook) |
+| Smart Credit Score | Scale | [Get Credit Profile](/endpoints/customers/get-credit-profile) |
+| Smart Queue | Scale | Role change notices and dismissing items in the Issuer Portal Inbox. The Inbox itself is on every plan |
+| E-Signatures | Scale | See [Loan Agreements](/endpoints/lending/loan-agreements) |
+
+What stays open on every plan:
+
+- [Confirm Document](/endpoints/lending/confirm-legal-document) always records a transaction you already signed, and [Record Document](/endpoints/lending/record-legal-document) with `action: remove` takes a document off the record.
+- Hooks set up before keep running. Reading them and [Delete Hook](/endpoints/lending/delete-hook) work on every plan.
+- A liquidation bot already deployed keeps working.
+
+Team access and vault imports are shown on the plans page as coming soon. The API does not serve them yet.
+
+## Refusals
+
+| Code | HTTP | Cause |
+|---|---|---|
+| `PLAN_REQUIRED` | `403` | The feature is not part of the current plan |
+| `PLAN_LIMIT_REACHED` | `403` | The instance has reached a limit of its plan |
+| `STORAGE_LIMIT_EXCEEDED` | `402` | The instance has used its storage, so writes are refused |
+| `CREDIT_LIMIT_EXCEEDED` | `402` | The instance has used its monthly API credits |
+| `PLAN_UNREADABLE` | `503` | The plan could not be read, so nothing was decided. Retry shortly |
+
+The message of each refusal can be shown as it is. A `PLAN_LIMIT_REACHED` message names the plan, the limit and the count, and the next plan that has more:
+
+```json
+{
+  "success": false,
+  "error": {
+    "code": "PLAN_LIMIT_REACHED",
+    "message": "The Free plan includes 50 customers per instance, and this instance has 50. The Pro plan has no limit on customers.",
+    "details": {
+      "cap": "customers",
+      "limit": 50,
+      "used": 50,
+      "currentPlan": "free",
+      "requiredPlan": "pro",
+      "planEnded": null
+    }
+  },
+  "metadata": { "requestId": "c2b5f6e0-4f7e-4d55-9b0a-2f8d3c1a7e10", "timestamp": "2026-12-11T15:12:52.697Z" }
+}
+```
+
+`details` of `PLAN_LIMIT_REACHED`:
+
+| Field | Meaning |
+|---|---|
+| `cap` | `customers`, `direct_verifications`, `id_links`, `asset_setup`, `asset_imports`, `markets`, `market_imports`, `vaults`, `webhooks` or `liquidation_bots` |
+| `limit` | The limit of the current plan |
+| `used` | How many the instance has now |
+| `currentPlan` | The plan the check ran on. An ended plan reads as `free` |
+| `requiredPlan` | The next plan with more, or `null` when no plan has more. Then the message says to contact hello@trusset.de |
+| `planEnded` | `{ plan, endedAt }` when a paid plan has ended, otherwise `null` |
+
+`details` of `PLAN_REQUIRED` carries `feature` (for example `analytics`, `register_directory`, `lending_documents`, `liquidation_bots`, `lending_hooks` or `credit_score`), `requiredPlan`, `currentPlan` and `planEnded`.
+
+`STORAGE_LIMIT_EXCEEDED` carries `plan`, `storageLimitBytes` and `storageUsedBytes` in `metadata`. `CREDIT_LIMIT_EXCEEDED` carries `plan`, `creditsLimit`, `creditsRemaining` and `resetsAt` in `metadata`.
+
+With the SDK, `planLimitDetails(error)` and `planRequiredDetails(error)` read these details from a `TrussetError`, and return `null` for any other error.
