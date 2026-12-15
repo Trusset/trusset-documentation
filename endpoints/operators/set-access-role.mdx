@@ -4,7 +4,7 @@ api: 'POST /lending-external-securities-v2/api/markets/{marketId}/access-role'
 description: 'Grant or revoke a role on the market, its liquidation router or its price oracle'
 ---
 
-Builds the transaction that grants or revokes one of seven roles across the market's three contracts: the market itself, its liquidation router and its price oracle. The endpoint never submits it. The wallet that administers the role signs, and the same POST with `txHash` verifies the mined transaction.
+Builds the transaction that grants or revokes one of eight roles across the market's three contracts: the market itself, its liquidation router and its price oracle. The endpoint never submits it. The wallet that administers the role signs, and the same POST with `txHash` verifies the mined transaction.
 
 <Warning>
   The market and router contracts refuse an admin that revokes or renounces its own `DEFAULT_ADMIN_ROLE`, with `SelfRemovalDisabled`, and this endpoint refuses the build with `SELF_REMOVAL_DISABLED` when `signerAddress` names the address being revoked. A handover is therefore grant, then revoke by the successor. [Admin Handover](/endpoints/lending/admin-handover) returns the steps in that order. The guard covers the caller's own address only: an admin can still revoke another admin, so a market with two admins can be left with one.
@@ -18,6 +18,7 @@ Builds the transaction that grants or revokes one of seven roles across the mark
 | `MARKET_ISSUER` | Market | `ISSUER_ROLE` | Market admin | Risk configuration, loan terms, reserve ratio, extension proposals |
 | `MARKET_LIQUIDATOR` | Market | `LIQUIDATOR_ROLE` | Market admin | `liquidate`, and settling an expired auction while the market is paused |
 | `MARKET_GUARDIAN` | Market | `GUARDIAN_ROLE` | Market admin | Pausing the market, which only the admin resumes; halting the oracle's prices for at most 24 hours; removing an authorized price signer on the oracle, never adding one |
+| `MARKET_LOAN_APPROVER` | Market | `LOAN_APPROVER_ROLE` | Market admin | Approving and revoking loan approvals on a market with [approve-only loans](/endpoints/lending/loan-approvals), nothing else |
 | `ROUTER_ADMIN` | Liquidation router | `DEFAULT_ADMIN_ROLE` | Router admin | Router roles, market authorization, write-off and reopen, returning collateral to the recorded borrower, upgrades |
 | `ROUTER_OPERATOR` | Liquidation router | `OPERATOR_ROLE` | Router admin | Withdrawing seized collateral to the recorded sale recipient, reporting sales, settling liquidations |
 | `ORACLE_SIGNER` | Price oracle | Authorized signer | Oracle owner | Pushing prices and signing EIP-712 price quotes |
@@ -37,7 +38,7 @@ A guardian holds emergency brakes, not a management role: nothing in the configu
 ## Body Parameters
 
 <ParamField body="role" type="string" required>
-  One of `MARKET_ADMIN`, `MARKET_ISSUER`, `MARKET_LIQUIDATOR`, `MARKET_GUARDIAN`, `ROUTER_ADMIN`, `ROUTER_OPERATOR` or `ORACLE_SIGNER`.
+  One of `MARKET_ADMIN`, `MARKET_ISSUER`, `MARKET_LIQUIDATOR`, `MARKET_GUARDIAN`, `MARKET_LOAN_APPROVER`, `ROUTER_ADMIN`, `ROUTER_OPERATOR` or `ORACLE_SIGNER`.
 </ParamField>
 
 <ParamField body="address" type="string" required>
@@ -61,15 +62,19 @@ A guardian holds emergency brakes, not a management role: nothing in the configu
 <ResponseField name="data" type="object">
   <Expandable>
     <ResponseField name="requiresUserAction" type="boolean">`true` when the role needs changing and the wallet that administers it has to sign. Absent otherwise.</ResponseField>
-    <ResponseField name="action" type="string">The action requested, echoed back.</ResponseField>
+    <ResponseField name="action" type="string">`SIGN_TRANSACTION` alongside `requiresUserAction`. Otherwise the action requested, echoed back.</ResponseField>
+    <ResponseField name="roleAction" type="string">Present only alongside `requiresUserAction`. The action requested, `grant` or `revoke`.</ResponseField>
+    <ResponseField name="transaction" type="object">Present only alongside `requiresUserAction`. `{ to, data }`, the unsigned transaction.</ResponseField>
+    <ResponseField name="functionName" type="string">Present only alongside `requiresUserAction`. The function the transaction calls: `grantRole`, `revokeRole` or `setAuthorizedSigner`.</ResponseField>
     <ResponseField name="address" type="string">The address affected, echoed back.</ResponseField>
     <ResponseField name="role" type="string">The role key requested, echoed back.</ResponseField>
-    <ResponseField name="roleName" type="string">The on-chain role: `DEFAULT_ADMIN_ROLE`, `ISSUER_ROLE`, `LIQUIDATOR_ROLE`, `GUARDIAN_ROLE`, `OPERATOR_ROLE`, or `Price signing` for `ORACLE_SIGNER`.</ResponseField>
+    <ResponseField name="roleName" type="string">The on-chain role: `DEFAULT_ADMIN_ROLE`, `ISSUER_ROLE`, `LIQUIDATOR_ROLE`, `GUARDIAN_ROLE`, `LOAN_APPROVER_ROLE`, `OPERATOR_ROLE`, or `Price signing` for `ORACLE_SIGNER`.</ResponseField>
     <ResponseField name="contract" type="string">The contract the role lives on: the market, its liquidation router or its oracle.</ResponseField>
     <ResponseField name="configurationCalldata" type="object">Present only alongside `requiresUserAction`. Carries `accessRole`, the unsigned transaction `{ to, data, description, chainId, value }`. For `MARKET_LIQUIDATOR` the same transaction is repeated as `liquidatorRole`.</ResponseField>
     <ResponseField name="message" type="string">Present only alongside `requiresUserAction`. Names the wallet that must sign, for example `The role change must be executed from the oracle owner wallet`.</ResponseField>
     <ResponseField name="requiredSigner" type="object">Present only alongside `requiresUserAction`. `{ authority, wallet, heldByThisInstance }`: the authority that signs (`market DEFAULT_ADMIN_ROLE`, `router DEFAULT_ADMIN_ROLE`, `oracle owner`, or `market guardian` on a guardian's price-signer revoke) and the wallet that holds it, or `null` when it could not be read.</ResponseField>
     <ResponseField name="alternativeSigner" type="object">Present only when `requiredSigner` names the guardian: the oracle owner, who may sign the same revoke.</ResponseField>
+    <ResponseField name="confirmWith" type="object">Present only alongside `requiresUserAction`. `{ endpoint, field, body }`: the call that confirms the transaction, `txHash` as the field that carries the hash, and the `body` to send it with.</ResponseField>
     <ResponseField name="txHash" type="string">The verified transaction hash when confirming, or `null` when the address was already in the requested state. Absent on the calldata response.</ResponseField>
     <ResponseField name="unchanged" type="boolean">`true` when no transaction was needed, `false` on a confirmed change. Absent on the calldata response.</ResponseField>
   </Expandable>
@@ -112,7 +117,13 @@ if (data.requiresUserAction) {
   "success": true,
   "data": {
     "requiresUserAction": true,
-    "action": "grant",
+    "action": "SIGN_TRANSACTION",
+    "roleAction": "grant",
+    "transaction": {
+      "to": "0x3b25752c1459c5cf1b0bfcfdf0d56883c8047423",
+      "data": "0x..."
+    },
+    "functionName": "setAuthorizedSigner",
     "address": "0x1234f9a07c6b53d81e2a4f70c9b385d6014a7e52",
     "role": "ORACLE_SIGNER",
     "roleName": "Price signing",
@@ -124,6 +135,16 @@ if (data.requiresUserAction) {
         "description": "Authorize wallet 0x1234f9...4a7e52 as oracle signer (requires oracle owner)",
         "chainId": 11155111,
         "value": "0"
+      }
+    },
+    "confirmWith": {
+      "endpoint": "POST /lending-external-securities-v2/api/markets/cmwfk2h7x0003jw9w4q8b2n1c/access-role",
+      "field": "txHash",
+      "body": {
+        "address": "0x1234f9a07c6b53d81e2a4f70c9b385d6014a7e52",
+        "action": "grant",
+        "role": "ORACLE_SIGNER",
+        "txHash": null
       }
     },
     "message": "The role change must be executed from the oracle owner wallet"
@@ -182,13 +203,15 @@ if (data.requiresUserAction) {
 
 | Code | HTTP | Cause |
 |---|---|---|
-| `VALIDATION_ERROR` | `400` | `role` is not one of the seven keys, `address` or `signerAddress` is malformed, `action` is not `grant` or `revoke`, or `txHash` is malformed |
+| `VALIDATION_ERROR` | `400` | `role` is not one of the eight keys, `address` or `signerAddress` is malformed, `action` is not `grant` or `revoke`, or `txHash` is malformed |
 | `NO_MARKET_ADDRESS` | `400` | The market has no on-chain address recorded |
 | `INVALID_ADDRESS` | `400` | `address` is the zero address |
 | `NO_ROUTER` | `400` | A router role was requested and no liquidation router address could be resolved for the market |
 | `NO_ORACLE` | `400` | `ORACLE_SIGNER` was requested and the market records no oracle |
 | `ORACLE_OWNER_SIGNS` | `400` | A revoke of `ORACLE_SIGNER` names the oracle owner, who signs without a grant |
-| `MARKET_STATE_UNAVAILABLE` | `400` | `MARKET_GUARDIAN` was requested and the market could not be read. Retry |
+| `GUARDIAN_UNSUPPORTED` | `409` | `MARKET_GUARDIAN` was requested and the market runs an implementation without the guardian role. Its admin upgrades the market first |
+| `LOAN_APPROVAL_NOT_REQUIRED` | `409` | A grant of `MARKET_LOAN_APPROVER` on a market that does not require loan approvals. Switch them on first with [Set Loan Approvals](/endpoints/lending/set-loan-approvals). A revoke is never refused for this |
+| `MARKET_STATE_UNAVAILABLE` | `503` | `MARKET_GUARDIAN`, or a grant of `MARKET_LOAN_APPROVER`, was requested and whether the market carries it could not be read. Retry |
 | `TX_NOT_VERIFIED` | `400` | The confirmed transaction changes a different role or signer, or names a different address |
 | `ACCESS_ROLE_UPDATE_FAILED` | `400` | The change could not be prepared or confirmed and no more specific code applied |
 | `MISSING_MARKET_ID` | `400` | `marketId` is longer than 100 characters |
@@ -198,4 +221,4 @@ if (data.requiresUserAction) {
 | `LIQUIDATOR_CONFIGURATION_REFUSED` | `409` | A grant of `MARKET_LIQUIDATOR` names a wallet that holds market [function permissions](/endpoints/lending/get-permissions). The liquidator role is never given to a wallet with configuration power. `details.permissions` lists them. Revoke them first with [Set Function Permissions](/endpoints/lending/set-permissions). Skipped when confirming with `txHash` |
 | `ROLES_UNREADABLE` | `503` | The function permissions of the wallet a `MARKET_LIQUIDATOR` grant names could not be read. Retry shortly. Skipped when confirming with `txHash` |
 
-Confirming with `txHash` can also return any [transaction verification error](/endpoints/introduction#confirm-a-transaction). On this endpoint every one of them answers `400`, including `TX_NOT_FOUND`.
+Confirming with `txHash` can also return any [transaction verification error](/endpoints/introduction#confirm-a-transaction).
