@@ -7,7 +7,9 @@ description: 'Update an existing customer record'
 Updates fields on an existing customer. Only the provided fields are modified; omitted fields remain unchanged. Fields not listed below, such as `externalId`, are ignored.
 
 <Warning>
-  The `walletAddress` and `status` fields change the record only, never the registry. A new wallet address replaces the primary outright. The old primary is dropped rather than kept as a linked wallet. The record's `status`, `verifiedAt` and `kycHash` stay as they were. Sending `null` removes the primary.
+  The `walletAddress` and `status` fields change the record only, never the registry. A new wallet address replaces the primary outright. The old primary is dropped rather than kept as a linked wallet, and its open ID links and queued registrations are closed. A closed registration that carried a signed holder claim is listed on [List Holder Claims To Void](/endpoints/customers/list-pending-voids). Sending `null` removes the primary, and the record keeps or receives a `referenceKey`.
+
+  A verification belongs to the wallet it was made for. Replacing or removing the primary clears `verifiedAt`, `kycHash`, `onChainTxHash`, `onChainSyncedAt` and `frozen`, drops the ONCHAINID fields from `metadata` and the `idLinkId` of a link made for that wallet, and sets a `verified` record to `pending`, unless you send a different `status` in the same request. If the new primary already holds a verified identity on your register, the record reads `verified` again.
 
   These fields can still reach the registry later. When the instance switches identity registers, each `verified` record that holds a `kycHash` is queued for registration on the new register, with that `kycHash`, under its current primary.
 
@@ -35,7 +37,11 @@ Updates fields on an existing customer. Only the provided fields are modified; o
 </ParamField>
 
 <ParamField body="walletAddress" type="string">
-  Replaces the primary wallet. Stored checksummed. Read the warning above before sending it.
+  Replaces the primary wallet, or sets the first one. Stored checksummed. Read the warning above before sending it.
+</ParamField>
+
+<ParamField body="expectedWalletAddress" type="string">
+  The primary wallet you expect the record to hold, or `null` for none. When the record holds another one, the request is refused with `WALLET_CHANGED` and nothing is updated.
 </ParamField>
 
 <ParamField body="status" type="string">
@@ -45,7 +51,7 @@ Updates fields on an existing customer. Only the provided fields are modified; o
 </ParamField>
 
 <ParamField body="metadata" type="object">
-  Updated metadata. Replaces existing metadata entirely. The platform keeps `idLinks` here, the ID links created for this customer, and on an ERC-3643 register also `onchainId` and `onchainIdTxHash`. Carry all three over. Without `idLinks`, an older ID link no longer finds this customer when it completes, and can create a second record or be refused. Without the ONCHAINID fields, registering a wallet that is not yet on the register plans a new ONCHAINID deployment instead of reusing the one already deployed.
+  Updated metadata. Replaces existing metadata entirely. The platform keeps `idLinks` here, the ID links created for this customer, and on an ERC-3643 register also `onchainId` and `onchainIdTxHash`. Carry all three over, except that a wallet change drops the two ONCHAINID fields whatever you send. Without `idLinks`, an older ID link no longer finds this customer when it completes, and can create a second record or be refused. Without the ONCHAINID fields, registering a wallet that is not yet on the register plans a new ONCHAINID deployment instead of reusing the one already deployed.
 </ParamField>
 
 <ParamField body="avatarUrl" type="string">
@@ -73,7 +79,7 @@ When `country` or `investorType` is sent, the resulting pair is checked. A count
 ## Response Fields
 
 <ResponseField name="success" type="boolean">Request status</ResponseField>
-<ResponseField name="data" type="object">The updated customer record, with the fields listed on [Get Customer](/endpoints/customers/get) other than its linked wallets, company links, Sumsub applicant record and audit entries.</ResponseField>
+<ResponseField name="data" type="object">The updated customer record, with the fields listed on [Get Customer](/endpoints/customers/get) other than its linked wallets, company links, Sumsub applicant record and audit entries. After a wallet change it also carries `linksClosed`, `registrationsDismissed` and `eligibilityRemovalsQueued`, each only when it is above zero.</ResponseField>
 
 <RequestExample>
 ```bash cURL
@@ -163,6 +169,7 @@ const { data: updated } = await response.json();
 | `NOT_FOUND` | `404` | No such customer on your instance, or the record is archived |
 | `COMPANY_NOT_FOUND` | `404` | `companyId` names no company record on your instance that is not archived |
 | `CUSTOMER_EXISTS` | `409` | `walletAddress` is another active customer's primary or linked wallet |
-| `WALLET_IN_USE` | `409` | `walletAddress` is linked to an archived customer record of your instance. Restore that record, or use another wallet |
+| `WALLET_IN_USE` | `409` | `walletAddress` belongs to another customer record of your instance, active or archived. Restore the archived record, or use another wallet |
+| `WALLET_CHANGED` | `409` | The record holds another wallet than `expectedWalletAddress`, or it changed while the request ran. Nothing was updated |
 | `AVATAR_TOO_LARGE` | `413` | `avatarUrl` is over 250,000 characters |
 | `UPDATE_FAILED` | `500` | The update could not be written |

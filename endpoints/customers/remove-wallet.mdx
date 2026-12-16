@@ -1,27 +1,44 @@
 ---
 title: 'Remove Wallet'
 api: 'DELETE /customers/api/manage/{customerId}/wallets/{address}'
-description: 'Unlink a wallet from a customer record'
+description: 'Remove a wallet from a customer record'
 ---
 
-Removes a linked wallet from a customer. The primary wallet cannot be removed this way: promote another wallet first with [Promote Wallet](/endpoints/customers/promote-wallet), which demotes the current primary to a link.
+Removes a wallet from a customer, the primary included. Open ID links and queued registrations for the removed wallet are closed. A closed registration that carried a signed holder claim is listed on [List Holder Claims To Void](/endpoints/customers/list-pending-voids).
+
+If another customer of your instance holds the wallet as its primary, only the link to this customer is removed. The other customer keeps its links, registrations and whitelist entries.
+
+When the primary is removed, another linked wallet takes its place: the one named in `newPrimary`, or the one linked first. With no other wallet the customer stays without one and keeps or receives a `referenceKey`, so you can attach a wallet later with [Link Wallet](/endpoints/customers/link-wallet).
+
+A verification belongs to the wallet it was made for. Removing the primary clears `verifiedAt`, `kycHash`, `onChainTxHash`, `onChainSyncedAt` and `frozen`, drops the ONCHAINID fields from `metadata` and the `idLinkId` of a link made for that wallet, and sets a `verified` record to `pending`. If the new primary already holds a verified identity on your register, the record reads `verified` again.
 
 ## Path Parameters
 
 <ParamField path="customerId" type="string" required>Customer record ID.</ParamField>
-<ParamField path="address" type="string" required>The linked wallet to remove, in any letter case.</ParamField>
+<ParamField path="address" type="string" required>The wallet to remove, in any letter case.</ParamField>
+
+## Query Parameters
+
+<ParamField query="newPrimary" type="string">The linked wallet that becomes the primary. Read only when `address` is the current primary.</ParamField>
 
 ## Response Fields
 
 <ResponseField name="data" type="object">
   <Expandable>
     <ResponseField name="removed" type="boolean">Always `true` on success.</ResponseField>
-    <ResponseField name="address" type="string">The wallet that was unlinked, as it was stored.</ResponseField>
+    <ResponseField name="address" type="string">The wallet that was removed, checksummed.</ResponseField>
+    <ResponseField name="wasPrimary" type="boolean">Whether it was the customer's primary.</ResponseField>
+    <ResponseField name="primary" type="string | null">The customer's primary after the removal.</ResponseField>
+    <ResponseField name="referenceKey" type="string | null">The customer's reference key.</ResponseField>
+    <ResponseField name="status" type="string">The customer's status after the removal.</ResponseField>
+    <ResponseField name="linksClosed" type="number">Open ID links for this wallet that were closed.</ResponseField>
+    <ResponseField name="registrationsDismissed" type="number">Queued registrations for this wallet that were dismissed.</ResponseField>
+    <ResponseField name="eligibilityRemovalsQueued" type="number">Removals queued for whitelists that still admit this wallet. Your wallet signs them.</ResponseField>
   </Expandable>
 </ResponseField>
 
 <Note>
-  Unlinking is a record-keeping act. Nothing on chain changes, and any identity verification or claims the wallet holds on the registry stay exactly as they were. To take those away, revoke the identity with [Revoke Identity](/endpoints/customers/revoke-identity).
+  Nothing on chain changes. Any identity verification or claims the wallet holds on the registry stay as they were. To take those away, revoke the identity with [Revoke Identity](/endpoints/customers/revoke-identity) before you remove the wallet.
 </Note>
 
 <RequestExample>
@@ -47,7 +64,14 @@ const { data } = await response.json();
   "success": true,
   "data": {
     "removed": true,
-    "address": "0x1234f9a07C6B53d81e2A4F70C9b385d6014a7E52"
+    "address": "0x1234f9a07C6B53d81e2A4F70C9b385d6014a7E52",
+    "wasPrimary": false,
+    "primary": "0xaBc123DEf456789012345678901234567890aBCD",
+    "referenceKey": null,
+    "status": "verified",
+    "linksClosed": 0,
+    "registrationsDismissed": 0,
+    "eligibilityRemovalsQueued": 0
   },
   "metadata": {
     "requestId": "550e8400-e29b-41d4-a716-446655440000",
@@ -61,6 +85,9 @@ const { data } = await response.json();
 
 | Code | HTTP | Cause |
 |---|---|---|
-| `INVALID_ADDRESS` | `400` | `address` is not a valid address |
-| `NOT_FOUND` | `404` | No such customer, the record is archived, or that wallet is not linked to them. The primary is not a link, so it answers here too |
-| `REMOVE_FAILED` | `500` | The link could not be removed |
+| `INVALID_ADDRESS` | `400` | `address` or `newPrimary` is not a valid address |
+| `NOT_FOUND` | `404` | No such customer, the record is archived, or that wallet does not belong to them |
+| `NEW_PRIMARY_NOT_LINKED` | `409` | `newPrimary` is not linked to this customer |
+| `WALLET_IN_USE` | `409` | `newPrimary` is the primary of another customer record of your instance, active or archived |
+| `WALLET_CHANGED` | `409` | The customer record changed while the request ran. Nothing was removed |
+| `REMOVE_FAILED` | `500` | The wallet could not be removed |
