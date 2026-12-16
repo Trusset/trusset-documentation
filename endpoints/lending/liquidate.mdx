@@ -14,7 +14,7 @@ On a market whose router runs the atomic sale, the seized collateral is sold to 
 
 With Dutch auctions **enabled**, the collateral goes to the market's auction venue and a Dutch auction opens. The market records its pending liquidation at the seizure, but the router holds nothing. The response carries `auctionId`, and `liquidationId` is the market's own record ID rather than a router ID. The router takes part only if the auction expires with collateral unsold and [Settle Expired Auction](/endpoints/lending/settle-expired-auction) hands the remainder to it. A market priced from a live market price cannot enable Dutch auctions, and none can run before an auction venue is wired.
 
-A market whose lender of record declared `AUCTION` as its realization path is refused with `409 AUCTION_PATH_NOT_ENABLED` while Dutch auctions are off, because the seizure would go to the router for a direct sale instead. Wire the venue with [Wire Auction Module](/endpoints/lending/wire-auction-module) and turn on `useDutchAuction` with [Update Market Config](/endpoints/lending/update-config) first. `readiness.auctionPathMissing` reports this state.
+A market whose lender of record declared `AUCTION` as its realization path is refused with `409 AUCTION_PATH_NOT_ENABLED` while Dutch auctions are off and the market liquidates two-step, because the seizure would go to the router for a direct sale instead. Wire the venue with [Wire Auction Module](/endpoints/lending/wire-auction-module) and turn on `useDutchAuction` with [Update Market Config](/endpoints/lending/update-config) first. `readiness.auctionPathMissing` reports this state. With atomic mode in effect the liquidation sells to the standing bid and is not refused.
 
 <Warning>
   The call to the market needs a wallet that holds `LIQUIDATOR_ROLE` on it. A [liquidation bot](/endpoints/lending/connect-bot) connected to the market removes that need. When the wallet in `signerAddress` does not hold the role and a connected, unpaused bot does, the transaction returned calls `liquidate` on the bot. Any wallet may sign it, and `via` reads `BOT`. The bot may belong to your instance or to the other instance that holds the same market, for example the lender of record's bot on a market you deployed. Pass `signerAddress` to have the answer built for the wallet you intend to use. A `signerAddress` that does not hold the role is refused with `LIQUIDATION_BOT_PAUSED` when the only connected bot is paused, and with `LIQUIDATOR_ROLE_MISSING` on a market no bot is connected to. Without `signerAddress` the call to the market is always returned, because the wallet this API knows about is not necessarily the one that will call. `readiness.liquidatorViaBot` still says whether a connected bot could carry it. That transaction reverts on-chain from a wallet without the role.
@@ -65,7 +65,7 @@ Without `txHash` the response is the unsigned `liquidate` call, alongside a `rea
         <ResponseField name="canRealizeNow" type="boolean">`canSeizeNow`, plus the router's operator role and onward delivery to the sale recipient.</ResponseField>
         <ResponseField name="liquidatorRoleReady" type="boolean">Whether `signerAddress`, or a connected liquidation bot, holds `LIQUIDATOR_ROLE`. `null` when it could not be read.</ResponseField>
         <ResponseField name="dutchAuctionEnabled" type="boolean">Whether this liquidation would open an auction instead of seizing to the router.</ResponseField>
-        <ResponseField name="auctionPathMissing" type="boolean">`true` when `declaredRealization` is `AUCTION` and Dutch auctions are off. The liquidation is then refused with `AUCTION_PATH_NOT_ENABLED`.</ResponseField>
+        <ResponseField name="auctionPathMissing" type="boolean">`true` when `declaredRealization` is `AUCTION`, Dutch auctions are off and atomic mode is not in effect. The liquidation is then refused with `AUCTION_PATH_NOT_ENABLED`.</ResponseField>
         <ResponseField name="priceStale" type="boolean">Whether the oracle price is outside its window.</ResponseField>
         <ResponseField name="readFailed" type="boolean">`true` when at least one gate could not be read. `unverifiedReason` says which.</ResponseField>
         <ResponseField name="blockedReason" type="string">The first gate that fails, in words. `null` when nothing blocks.</ResponseField>
@@ -97,9 +97,9 @@ Without `txHash` the response is the unsigned `liquidate` call, alongside a `rea
 
 ## Atomic sale
 
-A market priced from a live market price (`MARKET`) whose lender of record declared `EXCHANGE_SALE` can run its router in atomic mode, switched on with [Set Atomic Mode](/endpoints/lending/set-atomic-mode). A liquidation there sells the seized collateral to the sale recipient at its standing bid inside the liquidation transaction, and the record settles in the same block: `status: SETTLED`, `realization: ATOMIC`. If the sale recipient cannot buy, the whole liquidation reverts and the loan stays liquidatable.
+A market's router can run in atomic mode, switched on with [Set Atomic Mode](/endpoints/lending/set-atomic-mode). The current router sells atomically only on a live market price (`MARKET`). Atomic routers deployed before that rule sell on any price source. An atomic liquidation sells the seized collateral to the sale recipient at its standing bid inside the liquidation transaction, and the record settles in the same block: `status: SETTLED`, `realization: ATOMIC`. If the sale recipient cannot buy, the whole liquidation reverts and the loan stays liquidatable.
 
-The router refuses the atomic sale itself on a market that is not `MARKET`-priced. Its atomic mode then has no effect, and the liquidation runs two-step.
+On a market whose router does not sell at its price source, atomic mode has no effect and the liquidation runs two-step. [Get Atomic Sale](/endpoints/lending/get-atomic-sale#when-the-atomic-sale-is-offered) reports which case applies.
 
 The calldata is refused before anything is signed:
 
@@ -404,7 +404,7 @@ Refusals from the readiness, loan, atomic and granularity checks carry the full 
 | `PRICE_STALE` | `400` | The oracle price is stale, so `liquidate` reverts. Push a fresh price first, or carry an accepted `signedPrice` |
 | `PRICE_HALTED` | `409` | A guardian halted the oracle, so every price reads stale, no quote is accepted and `liquidate` reverts. Nothing lifts it but the halt ending or the oracle owner lifting it; [Get Oracle Halt](/endpoints/lending/get-oracle-halt) says when. Repayment stays open meanwhile |
 | `AUCTION_VENUE_NOT_ADMITTED` | `400` | Dutch auctions are on, but the collateral token does not admit the auction venue as a holder |
-| `AUCTION_PATH_NOT_ENABLED` | `409` | The lender of record declared `AUCTION` as the realization path and Dutch auctions are off. `details` carries `declaredRealization` and `auctionVenue`, `null` when no venue is wired |
+| `AUCTION_PATH_NOT_ENABLED` | `409` | The lender of record declared `AUCTION` as the realization path, Dutch auctions are off and atomic mode is not in effect. `details` carries `declaredRealization` and `auctionVenue`, `null` when no venue is wired |
 | `COLLATERAL_GRANULARITY_UNCHECKED` | `409` | The collateral token's ERC-1400 granularity is above one base unit and no `signerAddress` was sent, so the seizure could not be simulated. `details.granularity` carries it in base units |
 | `COLLATERAL_GRANULARITY_UNSUPPORTED` | `409` | Simulated from `signerAddress`, the seizure is not a whole multiple of the token's granularity and the token refuses it. `details` carries `granularity`, `status` and `reason`. The position can be realized only by a seizure that takes the whole position |
 | `LIQUIDATION_SIMULATION_FAILED` | `409` | On a token with a granularity above one base unit, the liquidation simulated from `signerAddress` reverts for a reason other than the token's transfer refusal. The message quotes the reason. `details` carries `granularity` and `revertData` |
@@ -419,6 +419,7 @@ Refusals from the readiness, loan, atomic and granularity checks carry the full 
 | `LIQUIDATION_FAILED` | `400` | Confirming failed for a reason no more specific code covers, such as a chain read that did not answer |
 | `MARKET_NOT_FOUND` | `404` | No market with this ID on your instance |
 | `PRICE_STATE_UNAVAILABLE` | `503` | The oracle could not be read to check the `signedPrice`. Nothing was built. Retry shortly |
+| `MARKET_STATE_UNAVAILABLE` | `503` | The lender of record declared `AUCTION`, the router runs atomic mode, and whether it sells atomically on this market could not be read. Nothing was built. Retry shortly |
 | `ROUTER_UNREADABLE` | `503` | Confirming: the transaction carries an atomic sale that could not be read back, so nothing was recorded. Retry |
 
 Confirming with `txHash` can also return any [transaction verification error](/endpoints/introduction#confirm-a-transaction).

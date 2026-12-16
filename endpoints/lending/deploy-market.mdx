@@ -57,7 +57,7 @@ A collateral token can back several markets as long as they differ in collateral
 </ParamField>
 
 <ParamField body="payouts" type="string | object">
-  `CUSTODY` only. Deploys the market with a custody adapter that passes the collateral token's payouts through to the borrower. `DETECT` reads the token for a known payout interface, or name it as `{ asset, source, claimFunction }`. See [Payouts on a custody market](#payouts-on-a-custody-market). Cannot be changed after deployment.
+  `CUSTODY` only. Deploys the market with a custody adapter that passes the collateral token's payouts through to the borrower. `DETECT` reads the token for a known payout interface. Otherwise name `{ asset, source, claimFunction }`, or `{ asset }` alone for a token that sends its payouts to every holder. See [Payouts on a custody market](#payouts-on-a-custody-market). Cannot be changed after deployment.
 </ParamField>
 
 <ParamField body="priceSource" type="string" default="NAV">
@@ -134,7 +134,7 @@ A register installed here stands at adoption, so the deployment checks it first:
 
 ## Fixed price
 
-A `FIXED` market prices its collateral at `initialPrice`, per whole collateral token in the settlement token, for its whole life. The price never goes stale, the oracle refuses every signed price, and the price authority can only mark it down through [Sync Oracle Price](/endpoints/lending/sync-oracle#mark-down-a-fixed-price), within the deviation bound. No price update can raise it again, so a price set too low stays. Whoever owns the oracle could still replace its implementation through an upgrade, so the lender of record keeps the oracle owner in its own control. A fixed price is neither a stock-exchange nor a market price, so the free-hand exchange sale is not available as the market's realization path, and neither is the atomic sale.
+A `FIXED` market prices its collateral at `initialPrice`, per whole collateral token in the settlement token, for its whole life. The price never goes stale, the oracle refuses every signed price, and the price authority can only mark it down through [Sync Oracle Price](/endpoints/lending/sync-oracle#mark-down-a-fixed-price), within the deviation bound. No price update can raise it again, so a price set too low stays. Whoever owns the oracle could still replace its implementation through an upgrade, so the lender of record keeps the oracle owner in its own control. A fixed price is neither a stock-exchange nor a market price, so the free-hand exchange sale is not available as the market's realization path. The current router does not sell atomically on a fixed price either, see [Get Atomic Sale](/endpoints/lending/get-atomic-sale#when-the-atomic-sale-is-offered).
 
 The deployment checks the price before building anything:
 
@@ -198,7 +198,7 @@ On a `CUSTODY` market the pledged tokens sit with the adapter and cannot be rede
 
 ## Payouts on a custody market
 
-In `CUSTODY` mode the borrower's tokens are held by the market's custody adapter, so any coupon, dividend or other payout the token makes while a loan runs is paid to the adapter. Deployed without `payouts`, the adapter keeps it and nothing passes it on, and `warnings` says so. With `payouts`, the market is deployed through the factory's `deployMarketWithPayouts`, whose adapter:
+In `CUSTODY` mode the borrower's tokens are held by the market's custody adapter, so any coupon, dividend or other payout the token makes while a loan runs is paid to the adapter. Deployed without `payouts`, the adapter keeps it, nothing passes it on and it cannot be recovered later. `warnings` says so. With `payouts`, the market is deployed through the factory's `deployMarketWithPayouts`, whose adapter:
 
 - before every collateral move, claims what the payout source owes it in a gas-bounded call that cannot make the loan operation revert;
 - credits every payout that arrives to the open positions in proportion to their collateral, and to collateral held in escrow;
@@ -208,7 +208,7 @@ In `CUSTODY` mode the borrower's tokens are held by the market's custody adapter
 | `payouts` | Meaning |
 |---|---|
 | `DETECT` | Read the token. A token answering `stableEUR()` and `claimable(address)` is claimed with `claim()` and pays in the `stableEUR()` token. One answering `fundsToken()` and `withdrawableFundsOf(address)` (ERC-2222) is claimed with `withdrawFunds()`. Anything else is refused with `PAYOUT_SOURCE_NOT_DETECTED` |
-| `{ asset }` | Payouts are pushed to holders in `asset`, and the adapter credits what arrives |
+| `{ asset }` | Payouts are pushed to holders in `asset`, and the adapter credits what arrives. The token is read as for `DETECT` first. One whose holders collect their payouts themselves is refused with `PAYOUT_SOURCE_REQUIRED`, because the adapter would never collect them |
 | `{ asset, source, claimFunction }` | Holders claim their payouts from `source` with `claimFunction`, which takes nothing or one address (the adapter passes its own), such as `claim()` or `claim(address)`. The function must exist in the bytecode at `source` |
 
 `asset` cannot be the collateral token, and `claimFunction` cannot be one that moves or approves tokens. A network whose lending factory does not yet carry `deployMarketWithPayouts` answers `503 FACTORY_UPGRADE_REQUIRED`; the issuer app offers payouts only where it does.
@@ -268,7 +268,7 @@ Without `txHash`, the response is the unsigned factory transaction.
     <ResponseField name="mode" type="string">`FREEZE` or `CUSTODY`.</ResponseField>
     <ResponseField name="priceSource" type="string">`NAV`, `MARKET`, `ORACLE` or `FIXED`.</ResponseField>
     <ResponseField name="fixedPrice" type="object">`FIXED` only. `{ priceWei, price, settlementSymbol, settlementCurrency, tokenCurrency, perWholeToken, neverStale, markDownOnly, oracleOwnerCanUpgrade, check }`. `check` carries `nominal`, `redemptionPct`, `expectedPrice`, `matchesNominal` and `acknowledgedMismatch`.</ResponseField>
-    <ResponseField name="warnings" type="array">Plain-language statements to show before the deployment is signed. On a `FIXED` market, what a fixed price means and any acknowledged or unchecked nominal. On a `CUSTODY` market deployed without `payouts`, that any coupon, dividend, redemption or other payout the token makes while a loan runs goes to the custody adapter, and nothing on the market passes it on to the borrower. On a `CUSTODY` market whose instrument maturity could not be checked, that it was not.</ResponseField>
+    <ResponseField name="warnings" type="array">Plain-language statements to show before the deployment is signed. On a `FIXED` market, what a fixed price means and any acknowledged or unchecked nominal. On a `CUSTODY` market deployed without `payouts`, that any coupon, dividend, redemption or other payout the token makes while a loan runs goes to the custody adapter, that nothing on the market passes it on to the borrower, and that it cannot be recovered later. On a `CUSTODY` market whose instrument maturity could not be checked, that it was not.</ResponseField>
     <ResponseField name="attestedIdentifiedMembers" type="boolean">`true` when the request carried `attestIdentifiedMembers: true`. Absent otherwise.</ResponseField>
     <ResponseField name="externalOracle" type="object">The probed feed, `{ feedAddress, decimals, answer, updatedAt, shape }`. `shape` is `latestRoundData` or `legacy`. Present only for an `ORACLE` market.</ResponseField>
     <ResponseField name="borrowAsset" type="object">`{ address, symbol, decimals }` for the settlement asset the market will use.</ResponseField>
@@ -615,6 +615,7 @@ const { data: recorded } = await confirm.json();
 | `PAYOUTS_NEED_CUSTODY` | `400` | `payouts` was sent on a `FREEZE` market |
 | `INVALID_PAYOUTS` | `400` | `payouts` names the zero address or the collateral token as `asset`, `source` without `claimFunction` or the reverse, a `claimFunction` that takes anything but nothing or one address or that moves tokens, `source` equal to `asset`, an address without code, or an `asset` without `decimals()`. `details.field` names the field |
 | `PAYOUT_SOURCE_NOT_DETECTED` | `400` | `payouts` is `DETECT` and the token shows no known payout interface. Name `payouts` instead |
+| `PAYOUT_SOURCE_REQUIRED` | `400` | `payouts` names `asset` alone, but only the holder can collect this token's payouts, so they would be stuck. `details.detected` carries the `kind`, `asset`, `source` and `claimFunction` read from the token. Send `payouts` as `DETECT` |
 | `PAYOUT_SOURCE_LACKS_FUNCTION` | `400` | `claimFunction` is not in the bytecode at `source` |
 | `TERMINAL_DUE_AFTER_MATURITY` | `400` | `CUSTODY` only. `terminalDueDate`, grace included, is after the collateral instrument matures. `details` carries `maturityDate` and `latestTerminalDueDate` |
 | `INSTRUMENT_MATURES_BEFORE_TERM` | `409` | `CUSTODY` only. The collateral instrument matures in less than a day plus the grace period. Deploy a `FREEZE` market instead |
@@ -657,7 +658,7 @@ const { data: recorded } = await confirm.json();
 | `PROVIDER_UNAVAILABLE` | `503` | The collateral token could not be read on-chain, so no transaction was prepared |
 | `FACTORY_UPGRADE_REQUIRED` | `503` | `payouts` was sent and the lending factory on this network does not yet build payout adapters |
 | `FACTORY_READ_FAILED` | `503` | The lending factory could not be read to tell whether it builds payout adapters. Retry shortly |
-| `PAYOUT_DETECTION_FAILED` | `503` | The token or the named payout contracts could not be read. Retry shortly |
+| `PAYOUT_DETECTION_FAILED` | `503` | The token, read for `DETECT` and for `{ asset }` alone, or the named payout contracts could not be read. Nothing was built. Retry shortly |
 | `IDENTITY_REGISTRY_UNREADABLE` | `503` | A named register could not be reached to check it. Retry shortly |
 | `STATE_UNAVAILABLE` | `503` | `MARKET` only. The verification profiles behind `identityRegistry` could not be read, so whether it qualifies as a professional gate is unknown and nothing was built. Retry shortly |
 | `ORACLE_FEED_UNVERIFIABLE` | `503` | The feed could not be checked right now. Retry shortly |
