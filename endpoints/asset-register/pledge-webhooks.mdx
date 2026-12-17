@@ -1,13 +1,13 @@
 ---
 title: 'Pledge Webhooks'
-description: 'Signed deliveries for every collateral lock, change, release and enforcement on a lending market'
+description: 'Signed deliveries for every new lending market and every collateral lock, change, release and enforcement on it'
 ---
 
-This page is for the party that receives pledge events, most often a register provider. After reading it you can create a webhook, verify its deliveries and rely on their order.
+This page is for the party that receives market and pledge events, most often a register provider. After reading it you can create a webhook, verify its deliveries and rely on their order.
 
-A pledge webhook sends your server one signed `POST` for every change to a pledge on the lending markets your instance can read. It carries what a register entry needs: the holder, the pledgee, the amount, the transaction and whether the pledge still stands. A register provider enters and releases pledges from these deliveries without polling [List Pledges](/endpoints/asset-register/list-pledges). The register entry stays the register provider's own act: a delivery reports the chain, and no webhook writes to a register.
+A pledge webhook sends your server one signed `POST` when a lending market is created, and one for every change to a pledge on the lending markets your instance can read. A pledge event carries what a register entry needs: the holder, the pledgee, the amount, the transaction and whether the pledge still stands. A register provider enters and releases pledges from these deliveries without polling [List Pledges](/endpoints/asset-register/list-pledges). The register entry stays the register provider's own act: a delivery reports the chain, and no webhook writes to a register.
 
-Deployers, lenders of record and register providers use the same webhooks. Each receives the events of the markets its own instance can read.
+Deployers, lenders of record and register providers use the same webhooks. Each receives the pledge events of the markets its own instance can read. [`market.created`](#market-created) goes to the deployer of the market and to the register named for its collateral token.
 
 ## Create a webhook
 
@@ -21,7 +21,7 @@ Webhooks are created and managed in the Issuer Portal, on the Webhooks page of t
     An `https` URL on a public host, without credentials in the URL. Redirects are not followed.
   </Step>
   <Step title="Choose events and markets">
-    All seven events and all markets by default. A webhook set to all markets also covers markets the instance imports or deploys later. A webhook that names markets takes at most 50 of them.
+    All eight events and all markets by default. A webhook set to all markets also covers markets the instance imports or deploys later. A webhook that names markets takes at most 50 of them. The choice of markets limits the pledge events only: `market.created` is sent for every new market.
   </Step>
   <Step title="Save the signing secret">
     The secret is shown once, when the webhook is created. Store it where your receiver can read it.
@@ -30,7 +30,11 @@ Webhooks are created and managed in the Issuer Portal, on the Webhooks page of t
 
 An instance holds at most 10 pledge webhooks. The webhook's details list the deliveries, newest first, with their status and offer a test delivery, a replay per delivery, a new signing secret, a pause switch and deletion. While a delivery waits for its retry, the Webhooks page shows the webhook as retrying, with the last error, the next attempt and the number of events waiting behind it.
 
+A webhook created before `market.created` existed keeps the events it had. Open its details in the Issuer Portal and choose **Add Market Created**.
+
 ## Which markets a webhook covers
+
+For pledge events:
 
 | Instance | Markets |
 |---|---|
@@ -44,6 +48,7 @@ A register stops receiving a market's events when it declines the market, and wh
 
 | `type` | Sent when | Extra fields in `data` |
 |---|---|---|
+| `market.created` | A lending market was deployed. See [Market created](#market-created) | Its own `data`, without a pledge |
 | `pledge.created` | A loan opened, or collateral was added under a new reference, and the adapter locked it in favour of the pledgee | |
 | `pledge.increased` | Collateral was added to an existing pledge | |
 | `pledge.decreased` | Part of the collateral was returned to the holder | |
@@ -52,19 +57,37 @@ A register stops receiving a market's events when it declines the market, and wh
 | `pledge.split` | Part of a pledge moved to a new reference with the same holder and pledgee. The event describes the new pledge | `fromRef`, `toRef`, `parentCurrentAmount` |
 | `pledge.shortfall` | A freeze market asked the token to unfreeze more than was still frozen for the holder | `requested`, `unfrozen` |
 
-For a register, `pledge.created` opens an entry and `pledge.released` takes it off. `pledge.enforced` with `final: true` means the pledge was realized. A `pledge.enforced` with `final: false` is a partial seizure, and the pledge stands for `currentAmount`.
+For a register, `market.created` announces a market on a token it keeps, `pledge.created` opens an entry and `pledge.released` takes it off. `pledge.enforced` with `final: true` means the pledge was realized. A `pledge.enforced` with `final: false` is a partial seizure, and the pledge stands for `currentAmount`.
 
 In a `CUSTODY` market the token moves to the adapter, which is a transfer for security and not a pledge. The events are sent all the same, with `collateralMode: CUSTODY`, so a register that records pledges can skip them. See [Collateral mode changes what to record](/endpoints/asset-register/introduction#collateral-mode-changes-what-to-record).
+
+## Market created
+
+`market.created` is sent once per market and webhook, to two parties:
+
+| Instance | Sent when |
+|---|---|
+| The deployer of the market | The deployment is recorded on its instance and final on chain |
+| The asset register named for the collateral token | The same. It does not have to import the market first |
+
+The register is named once per token, with [Set Market Register](/endpoints/asset-register/set-market-register) or in the Issuer Portal. From then on every further market of that deployer on the token is announced to it. When the register is named after a market was deployed, the event for that market follows as soon as the register is named. A lender of record does not receive the event.
+
+The event says that the market exists. It does not say that a lender has taken it or that loans can be opened: `seekingLender` is `true` while the market has no lender of record. For a register, the next step is [Import Market](/endpoints/asset-register/import-market) with `data.marketAddress`. The pledge events of the market start with the import.
+
+The fields describe the market as it is recorded when the event is queued. The key to store is `data.marketAddress`.
+
+**Starting point.** The event covers markets that were recorded, or whose register was named, after the webhook was created. When you add the event to an existing webhook, the markets of the last 7 days that meet this rule are sent as well. A register reads [List Register Queue](/endpoints/asset-register/list-register-queue) once for the markets that already wait.
 
 ## Payload
 
 <ResponseField name="id" type="string">The delivery ID. It stays the same across retries of one delivery. A replay gets a new one.</ResponseField>
-<ResponseField name="type" type="string">One of the seven events, or `test` for a test delivery.</ResponseField>
+<ResponseField name="type" type="string">One of the eight events, or `test` for a test delivery.</ResponseField>
 <ResponseField name="webhookId" type="string">The webhook this delivery belongs to.</ResponseField>
 <ResponseField name="instanceId" type="string">The instance that owns the webhook.</ResponseField>
-<ResponseField name="idempotencyKey" type="string">One key per chain log and event type. Store it and skip a key you have already processed.</ResponseField>
+<ResponseField name="idempotencyKey" type="string">One key per chain log and event type, and for `market.created` one key per market. Store it and skip a key you have already processed.</ResponseField>
 <ResponseField name="emittedAt" type="string">When the event was queued, ISO 8601. The chain time is `data.transaction.at`.</ResponseField>
 <ResponseField name="data" type="object">
+  The fields of the seven pledge events. `market.created` has [its own](#data-of-market-created).
   <Expandable defaultOpen>
     <ResponseField name="network" type="string">The network of the market, for example `ETHEREUM`.</ResponseField>
     <ResponseField name="environment" type="string">`PRODUCTION` or `DEVELOPMENT`.</ResponseField>
@@ -140,6 +163,59 @@ Amounts are integer strings in the collateral token's base units, exactly as the
 }
 ```
 
+### Data of market.created
+
+<ResponseField name="data" type="object">
+  <Expandable defaultOpen>
+    <ResponseField name="network" type="string">The network of the market, for example `ETHEREUM`.</ResponseField>
+    <ResponseField name="environment" type="string">`PRODUCTION` or `DEVELOPMENT`.</ResponseField>
+    <ResponseField name="chainId" type="integer">The chain ID, or `null` when it could not be resolved.</ResponseField>
+    <ResponseField name="marketAddress" type="string">The new lending market, lowercased.</ResponseField>
+    <ResponseField name="adapterAddress" type="string">The collateral adapter of the market, or `null`.</ResponseField>
+    <ResponseField name="tokenAddress" type="string">The collateral token, lowercased.</ResponseField>
+    <ResponseField name="collateralMode" type="string">`FREEZE` or `CUSTODY`.</ResponseField>
+    <ResponseField name="token" type="object">`name`, `symbol`, `isin` and `decimals` of the collateral token as the market records them. Any of them can be `null`.</ResponseField>
+    <ResponseField name="borrowAsset" type="object">`address`, `symbol` and `decimals` of the asset lent against the collateral.</ResponseField>
+    <ResponseField name="lenderOfRecord" type="string">The wallet of the lender of record, or `null` while the market has none.</ResponseField>
+    <ResponseField name="seekingLender" type="boolean">`true` while the market waits for a lender of record.</ResponseField>
+    <ResponseField name="collateralAgent" type="string">The wallet named as pledgee on the locks of the market, or `null` while none is recorded.</ResponseField>
+    <ResponseField name="issuer" type="object">`companyName` and `instanceName` of the deployer.</ResponseField>
+    <ResponseField name="transaction" type="object">`hash`, `logIndex`, `block` and `at` of the deployment. `at` is the block time, ISO 8601.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+```json market.created
+{
+  "id": "b95edc8e-c7c6-42b1-9057-486fc3d273b7",
+  "type": "market.created",
+  "webhookId": "cmwm4q1x70005l80e9s2k6b3c",
+  "instanceId": "cmwk2r8v10003l80f4t6h9d2e",
+  "idempotencyKey": "ethereum:production:0x70a0e25c7b768b87e658348b3b577678a173e038:market.created",
+  "emittedAt": "2026-11-18T09:31:07.000Z",
+  "data": {
+    "network": "ETHEREUM",
+    "environment": "PRODUCTION",
+    "chainId": 1,
+    "marketAddress": "0x70a0e25c7b768b87e658348b3b577678a173e038",
+    "adapterAddress": "0x5c1d8e3f0a2b47c6913d0e8a7f24b6c5d9031e7a",
+    "tokenAddress": "0x39478e924930d7fed1fa3803ecf9b0ddc08ce512",
+    "collateralMode": "FREEZE",
+    "token": { "name": "ACME Senior Bond 2030", "symbol": "ACME30", "isin": "DE000A3E5XK7", "decimals": 18 },
+    "borrowAsset": { "address": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", "symbol": "USDC", "decimals": 6 },
+    "lenderOfRecord": null,
+    "seekingLender": true,
+    "collateralAgent": null,
+    "issuer": { "companyName": "ACME Capital GmbH", "instanceName": "ACME Capital" },
+    "transaction": {
+      "hash": "0x2b7d9e1f3a5c7e9b1d3f5a7c9e1b3d5f7a9c1e3b5d7f9a1c3e5b7d9f1a3c5e7b",
+      "logIndex": 30,
+      "block": 23890441,
+      "at": "2026-11-18T09:14:47.000Z"
+    }
+  }
+}
+```
+
 A test delivery carries `type: test` and `data.message`, and no `idempotencyKey`. A replay repeats the original payload with a new `id` and `emittedAt`, plus `replayed: true` and `replayOf` naming the delivery it repeats.
 
 ## Headers
@@ -185,23 +261,23 @@ Answer with any `2xx` within 10 seconds to accept a delivery. Only the status co
 
 A delivery gets up to 10 attempts over about 24 hours. The waits between them are 30 seconds, 2 minutes, 10 minutes, 30 minutes, 1 hour, 2 hours, 4 hours, 8 hours and 8 hours.
 
-**Order.** The events of one market leave in chain order, by block and log position. Each market is read on its own, so there is no single order across the markets of one webhook. While a delivery waits for its retry, the later events of the same webhook wait behind it. Once it is delivered, or marked failed, the queue moves on. A replay is sent at once and holds nothing back. On a paused webhook it waits, and it is sent first when the webhook is switched back on. A delivery still queued cannot be replayed: it answers `409 EVENT_NOT_SENT` and goes out in its turn, so a replay never overtakes the events ahead of it. On a paused webhook the same answer says the delivery is held and goes out when you switch the webhook back on.
+**Order.** The pledge events of one market leave in chain order, by block and log position. `market.created` is read on its own and normally arrives before them, but do not rely on it. Each market is read on its own, so there is no single order across the markets of one webhook. While a delivery waits for its retry, the later events of the same webhook wait behind it. Once it is delivered, or marked failed, the queue moves on. A replay is sent at once and holds nothing back. On a paused webhook it waits, and it is sent first when the webhook is switched back on. A delivery still queued cannot be replayed: it answers `409 EVENT_NOT_SENT` and goes out in its turn, so a replay never overtakes the events ahead of it. On a paused webhook the same answer says the delivery is held and goes out when you switch the webhook back on.
 
 **Suspended accounts.** While an account is suspended, its webhooks keep collecting events and send nothing. The queue is sent in order once the account is restored, as far as the 30-day retention reaches.
 
-**Access.** A delivery is sent only while the webhook's instance still reads the market of the event. When an issuer removes or replaces a register, or the market leaves the instance, the deliveries still queued for that market are not sent. They show as failed with the reason `Not sent: this instance no longer reads the market of this event`, they do not count against the endpoint, and their content is no longer shown. A replay of such a delivery is refused with `403 MARKET_NOT_READABLE` for as long as the instance does not read the market. Once it reads the market again, for example after a register imports it again, the content is shown again and the replay goes out. The webhook's details in the Issuer Portal switch Replay off on these deliveries and say so. An account that is no longer approved as a register reads none of the markets it imported. They leave the market list of the Create Webhook page. A webhook that names one is refused with `403 REGISTER_NOT_APPROVED`.
+**Access.** A delivery is sent only while the webhook's instance still reads the market of the event. For `market.created`, being named as the register of the token is enough. When an issuer removes or replaces a register, or the market leaves the instance, the deliveries still queued for that market are not sent. They show as failed with the reason `Not sent: this instance no longer reads the market of this event`, they do not count against the endpoint, and their content is no longer shown. A replay of such a delivery is refused with `403 MARKET_NOT_READABLE` for as long as the instance does not read the market. Once it reads the market again, for example after a register imports it again, the content is shown again and the replay goes out. The webhook's details in the Issuer Portal switch Replay off on these deliveries and say so. An account that is no longer approved as a register reads none of the markets it imported. They leave the market list of the Create Webhook page. A webhook that names one is refused with `403 REGISTER_NOT_APPROVED`.
 
 **At least once.** A delivery can reach you more than once, for example when your `2xx` was lost on the way. Process each `idempotencyKey` once.
 
 **Pausing.** When the tenth attempt of a delivery fails too, the webhook pauses itself and the delivery stays queued. Nothing is dropped: switch the webhook back on and the queue is sent in order, starting with that delivery. A webhook also pauses after 25 deliveries in a row that your endpoint refused without a retry. A paused webhook, whether paused by you or by itself, keeps collecting events.
 
-**Retention.** Deliveries are kept for 30 days, delivered or not, and are then deleted. A failed delivery can be replayed from the webhook's details within that time.
+**Retention.** Deliveries are kept for 30 days, delivered or not, and are then deleted. A failed delivery can be replayed from the webhook's details within that time. Only the first `market.created` delivery of each market stays in the log, so that no market is announced twice.
 
-**Starting point.** A webhook receives events that happened on chain after it was created. Read [List Pledges](/endpoints/asset-register/list-pledges) once for the pledges that already stand.
+**Starting point.** A webhook receives pledge events that happened on chain after it was created. For new markets see [Market created](#market-created). Read [List Pledges](/endpoints/asset-register/list-pledges) once for the pledges that already stand.
 
 ## When an event arrives
 
-An event is sent once the block that holds its transaction is final on its network and the market's adapter logs have been read. The adapter logs are read up to the block the network reports as finalized, never up to the chain head. Finality normally takes 13 to 20 minutes on Ethereum and a few seconds on Polygon.
+A pledge event is sent once the block that holds its transaction is final on its network and the market's adapter logs have been read. `market.created` is sent within about a minute of the block of the deployment becoming final, and only when that final block really holds the deployment. The adapter logs are read up to the block the network reports as finalized, never up to the chain head. Finality normally takes 13 to 20 minutes on Ethereum and a few seconds on Polygon.
 
 Take a transaction that an instance holding the market's record confirms through Trusset. The market is read about 45 seconds after that confirmation, then every two minutes until the finalized block has passed the confirmation, for at most 30 minutes. Every watched market is also read every ten minutes, which picks up transactions that did not pass through Trusset. Markets are read only while at least one active webhook covers them.
 

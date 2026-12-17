@@ -1,0 +1,85 @@
+---
+title: "Asset Participants"
+description: "Name the parties behind an imported asset, send them a signing link, and read who controls the token"
+---
+
+<Note>
+  Available from `@trusset/sdk` 0.13.0. It replaces `lending.identityTerms`, which the API no longer serves.
+</Note>
+
+`lending.participants` names the parties that stand behind an imported asset, such as the asset register, the KYC provider or the issuer. Each one signs the asset data of the token and its own role with its own wallet. A lender of record reading the market sees every participant, its role and whether it signed the current asset data.
+
+Every method takes the token's contract address. The token must be an active import of your instance, or the call is refused with `IMPORT_NOT_FOUND`. None of the methods sends a transaction, so none takes a signer.
+
+## Add a participant
+
+```typescript
+const participant = await trusset.lending.participants.add(tokenAddress, {
+  name: 'Example Register GmbH',
+  wallet: registerWallet,
+  roles: ['ASSET_REGISTER', 'KYC_PROVIDER'],
+  email: 'register@example.com',
+})
+
+console.log(participant.id, participant.roleLabel, participant.status)
+```
+
+`roles` takes one or more of `ASSET_REGISTER`, `ISSUER`, `KYC_PROVIDER`, `CUSTODIAN`, `TRANSFER_AGENT`, `PAYING_AGENT`, `LIABILITY_UMBRELLA`, `CONTRACT` and `OTHER`, and defaults to `OTHER`. `CONTRACT` names a contract that holds a role on the token, such as a lending adapter. It stands alone, signs nothing and gets no signing link. `email` is optional and only needed to email the signing link.
+
+The SDK refuses an unknown role, a second role next to `CONTRACT`, a malformed email and any other field before it sends a request. The `replaces` field of the [API](/endpoints/lending/asset-participants#add-a-participant) is not part of the SDK input: remove the old participant and add the new one instead.
+
+## Send a signing link
+
+```typescript
+const link = await trusset.lending.participants.createLink(tokenAddress, participant.id, { sendEmail: true })
+
+console.log(link.url, link.expiresAt, link.emailed)
+```
+
+The result carries the link once, and a new link replaces the open one. Without `sendEmail` nothing is emailed and you pass the link on yourself. The participant opens it, connects the named wallet and signs. `revokeLink` ends an open link.
+
+```typescript
+await trusset.lending.participants.revokeLink(tokenAddress, participant.id)
+```
+
+## Read the participants
+
+```typescript
+const { asset, participants, signed, refused } = await trusset.lending.participants.list(tokenAddress)
+
+for (const p of participants) console.log(p.name, p.roles, p.status, p.signature?.signedAt)
+console.log(asset.digest, signed, refused)
+```
+
+`asset.digest` is the digest the participants sign. `signed` counts the participants that signed the current asset data, and `refused` the signatures a contract wallet no longer accepts. When the asset data changes, a signature reads `SIGNED_EARLIER_DATA` and the participant needs a new link. [Asset Participants](/endpoints/lending/asset-participants#status) explains every `status`.
+
+`remove` takes a participant off the asset together with its signature.
+
+```typescript
+await trusset.lending.participants.remove(tokenAddress, participant.id)
+```
+
+## Check who controls the token
+
+Only a wallet that controls the token publishes its [instrument record](/sdk/tokens/overview#publish-the-instrument-record). `tokenControl` says whether a wallet does, before you name it.
+
+```typescript
+const { wallets } = await trusset.lending.participants.tokenControl(tokenAddress, issuerWallet)
+
+console.log(wallets[0]?.controlsToken, wallets[0]?.basis)
+```
+
+`basis` is `TOKEN_OWNER`, `TOKEN_AGENT` or `TOKEN_ADMIN`. `controlsToken: null` means the chain could not be read just now, which is not a verdict. Without a wallet, the call answers for every participant of the asset.
+
+## Methods and endpoints
+
+All methods belong to [Asset Participants](/endpoints/lending/asset-participants).
+
+| Method | Route |
+|---|---|
+| `participants.list` | `GET /assets/{token}/participants` |
+| `participants.tokenControl` | `GET /assets/{token}/participants/token-control` |
+| `participants.add` | `POST /assets/{token}/participants` |
+| `participants.remove` | `DELETE /assets/{token}/participants/{participantId}` |
+| `participants.createLink` | `POST /assets/{token}/participants/{participantId}/link` |
+| `participants.revokeLink` | `DELETE /assets/{token}/participants/{participantId}/link` |

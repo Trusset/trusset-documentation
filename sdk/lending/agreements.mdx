@@ -1,0 +1,126 @@
+---
+title: "Loan Agreements"
+description: "Bind the contract a bank signs in its own e-signature tool to the loan it covers"
+---
+
+<Note>
+  Available from `@trusset/sdk` 0.12.0.
+</Note>
+
+`lending.agreements` works with [E-Signatures](/endpoints/lending/loan-agreements), an add-on per market that is off by default. Trusset issues a loan schedule with the market's figures. The bank attaches it to its own contract and has it signed in its own tool. The borrower then accepts the signed file with its wallet, and the loan is bound to the agreement when it opens.
+
+The signed file never leaves your side. The SDK hashes it locally, combines the hash with the agreement's salt and sends only the result. None of the methods sends a transaction.
+
+## Who does what
+
+| Method | Party |
+|---|---|
+| `getPolicy`, `list`, `get`, `schedulePdf` | Either side |
+| `setPolicy`, `create`, `createFramework`, `issue`, `decline`, `revoke`, `reportSigned`, `reportCommitment` | The bank |
+| `request`, `withdraw`, `reportCopyMismatch` | The borrower side |
+| `accept` | Either side submits it, with a signature of the borrower wallet |
+
+Setting a policy other than `OFF` and issuing an agreement need the Scale plan on the bank's instance.
+
+## Set the policy
+
+```typescript
+const { policy } = await trusset.lending.agreements.setPolicy(marketId, {
+  mode: 'REQUIRED',
+  validityDays: 14,
+  autoIssue: true,
+  autoIssueMaxAmount: '50000',
+})
+
+console.log(policy.mode, policy.source, policy.enforcement)
+```
+
+`mode` is `OFF`, `OPTIONAL` or `REQUIRED`. `REQUIRED` is a check Trusset runs before it prepares a transaction. The market contract does not know about agreements. `getPolicy` reads the policy as it stands.
+
+## Request, create and issue
+
+The borrower side requests an agreement with the figures it wants. The bank issues it, which freezes the schedule and creates the salt.
+
+```typescript
+const { agreement } = await trusset.lending.agreements.request(marketId, {
+  borrowerWallet,
+  collateralAmount: '40',
+  borrowAmount: '25000',
+  externalReference: 'CASE-2026.11_042',
+})
+
+const issued = await trusset.lending.agreements.issue(marketId, agreement.ref)
+console.log(issued.agreement.status, issued.agreement.nextStep)
+```
+
+On `issue` the bank may pass a lower `collateralAmount` or `borrowAmount` and a shorter `validityDays`. An agreement the bank creates itself with `create` is issued at once. `createFramework` opens one agreement per borrower and market with a `limit`, and each later loan within the limit binds to it.
+
+```typescript
+const framework = await trusset.lending.agreements.createFramework(marketId, {
+  borrowerWallet,
+  limit: '250000',
+  validUntil: '2027-12-31',
+})
+
+console.log(framework.agreement.ref, framework.agreement.remainingLimit)
+```
+
+Amounts are decimal strings. `externalReference` takes 1 to 64 letters, digits, dots, underscores or hyphens, for your own case number. It must carry no personal data.
+
+## Download the schedule and report the signed file
+
+```typescript
+import { readFileSync, writeFileSync } from 'node:fs'
+
+const schedule = await trusset.lending.agreements.schedulePdf(marketId, ref)
+writeFileSync('schedule.pdf', schedule.bytes)
+
+const reported = await trusset.lending.agreements.reportSigned(marketId, ref, readFileSync('signed-agreement.pdf'), {
+  certificate: readFileSync('certificate.pdf'),
+})
+
+console.log(reported.agreement.status, reported.agreement.documentCommitment)
+```
+
+`reportSigned` reads the salt of the agreement, unless you pass it as `salt`, and computes the commitment from the file. `certificate` is the optional signing certificate of your tool. When you compute the commitments elsewhere, send them with `reportCommitment(marketId, ref, documentCommitment, certificateCommitment?)`. The bank may report again until the borrower accepts.
+
+## Verify the copy and accept
+
+The borrower compares its own copy with the reported commitment, then signs the acceptance. `copyVerified` is the borrower's own statement, it is part of the signed data, and the bank sees it.
+
+```typescript
+const check = await trusset.lending.agreements.verifyCopy(marketId, ref, readFileSync('my-copy.pdf'))
+
+const { domain, types, message } = await trusset.lending.agreements.acceptTypedData(marketId, ref, { copyVerified: check.matches })
+const signature = await borrower._signTypedData(domain, types, message)
+
+const accepted = await trusset.lending.agreements.accept(marketId, ref, signature, check.matches)
+console.log(accepted.agreement.status, accepted.agreement.nextStep)
+```
+
+Pass the same `copyVerified` to both calls, or the signature does not match. When the copy differs, the borrower side can tell the bank with `reportCopyMismatch(marketId, ref)`. `acceptTypedData` throws a `ValidationError` that names the next step when there is nothing to accept yet.
+
+To check a file without a request, use `verify(file, salt, commitment)`. Every check returns `matches`, the computed `commitment` and `fileSha256`.
+
+## Open the loan
+
+On a market in `REQUIRED` mode, `lending.loans.open` and `lending.loans.borrowMore` are refused with `AGREEMENT_REQUIRED` while no accepted agreement covers the loan. When the loan opens, the confirm binds the agreement to it and stages its document. The bank records it on chain with [`documents.record`](/sdk/lending/documents).
+
+## Methods and endpoints
+
+| Method | Endpoint |
+|---|---|
+| `agreements.getPolicy` | [Get Agreement Policy](/endpoints/lending/get-agreement-policy) |
+| `agreements.setPolicy` | [Set Agreement Policy](/endpoints/lending/set-agreement-policy) |
+| `agreements.request`, `agreements.create`, `agreements.createFramework` | [Create Loan Agreement](/endpoints/lending/create-loan-agreement) |
+| `agreements.list` | [List Loan Agreements](/endpoints/lending/list-loan-agreements) |
+| `agreements.get`, `agreements.acceptTypedData`, `agreements.verifyCopy` | [Get Loan Agreement](/endpoints/lending/get-loan-agreement) |
+| `agreements.schedulePdf` | [Get Loan Schedule](/endpoints/lending/get-loan-schedule) |
+| `agreements.issue` | [Issue Loan Agreement](/endpoints/lending/issue-loan-agreement) |
+| `agreements.reportSigned`, `agreements.reportCommitment` | [Report Signed Agreement](/endpoints/lending/report-signed-agreement) |
+| `agreements.reportCopyMismatch` | [Report Copy Mismatch](/endpoints/lending/report-copy-mismatch) |
+| `agreements.accept` | [Accept Loan Agreement](/endpoints/lending/accept-loan-agreement) |
+| `agreements.decline` | [Decline Loan Agreement](/endpoints/lending/decline-loan-agreement) |
+| `agreements.withdraw` | [Withdraw Loan Agreement](/endpoints/lending/withdraw-loan-agreement) |
+| `agreements.revoke` | [Revoke Loan Agreement](/endpoints/lending/revoke-loan-agreement) |
+| `agreements.verify` | None, it runs on your side |
