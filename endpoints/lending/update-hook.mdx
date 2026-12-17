@@ -10,13 +10,21 @@ Updates a hook in place and returns the full updated record. Every field from [C
   Needs the Scale plan, which includes lending hooks. Other plans get `403 PLAN_REQUIRED`. See [Plans and Limits](/endpoints/plans-and-limits).
 </Note>
 
-Arrays and `webhookPayload` are replaced whole, not merged. `null` fails validation for every field, so a URL, `checkFrequency`, `actionType` or `riskThreshold` cannot be unset once stored. Arrays can be emptied with `[]`.
+Arrays and `webhookPayload` are replaced whole, not merged. `null` removes `riskThreshold` and `remindEvery`. It fails validation for every other field, so `webhookUrl`, `checkFrequency` or `actionType` cannot be unset once stored. Arrays can be emptied with `[]`.
 
 Cross-field validation runs against the merged record, not the request body alone. Switching `actionType` to `inform` on a hook that has no `webhookUrl` is therefore rejected with `MISSING_WEBHOOK_URL`. So is switching `hookType` to `monitorRisk` on a hook without a `riskUri`, with `MISSING_RISK_URI`.
 
 <Note>
-  Unlike create, `riskFields` is not re-required on update. A `monitorRisk` hook that already has risk fields keeps them when only `checkFrequency` is sent. Sending `riskFields: []` empties them, and the monitor then fails every run with `Missing risk config` without logging it.
+  `riskFields` is not re-required while the source of a monitor stays the same. A `monitorRisk` hook that already has risk fields keeps them when only `checkFrequency` is sent. Sending `riskFields: []` empties them on a feed monitor, and the monitor then fails every run with `Missing risk config` without logging it. A monitor on a market source refuses an empty list with `MISSING_RISK_FIELDS`.
 </Note>
+
+## Changing a monitor
+
+- To move a feed monitor to the loans of the market, send `riskSource: "market"` with `riskFields` on `lowestHealthFactor`, unless the stored fields already fit. The stored `riskUri` is removed.
+- To move it back, send `riskUri` together with the `riskFields` to read there. `riskSource: "feed"` without a `riskUri` is refused with `MISSING_RISK_URI`.
+- A `remindEvery` needs `notifyOn: "change"` in the merged record. Setting `notifyOn` to `every` removes a stored `remindEvery`.
+- Switching `hookType` away from `monitorRisk` removes `riskSource`, `notifyOn` and `remindEvery`, and switching to it needs a source and `riskFields` in the merged record. Stored `riskFields` count, so send new ones when the old ones no longer fit.
+- A changed source, or a changed limit that the open breach was announced for, starts over: the next check that fails sends a new `riskBreach`, also when one was open before. See [When a monitor notifies](/endpoints/lending/create-hook#when-a-monitor-notifies).
 
 A changed `checkFrequency` takes effect from the scheduler's next wake-up, not from this call. A changed `webhookUrl` applies to deliveries already queued too, because each attempt is sent to the URL the hook holds at that moment.
 
@@ -68,10 +76,13 @@ const { data: hook } = await res.json();
     "hookType": "monitorRisk",
     "name": "NAV Publication Monitor",
     "active": true,
+    "riskSource": "feed",
     "riskUri": "https://nav.example.com/funds/NYF1",
     "riskFields": [{ "path": "ageHours", "operator": "<", "threshold": 36 }],
     "riskThreshold": null,
     "checkFrequency": "1h",
+    "notifyOn": "change",
+    "remindEvery": "24h",
     "parameterChecks": [],
     "triggerHookIds": [],
     "actionType": null,
@@ -111,16 +122,23 @@ const { data: hook } = await res.json();
 
 | Code | HTTP | Cause |
 |---|---|---|
-| `VALIDATION_ERROR` | `400` | A field fails the schema, including `null` or a URL on a private or reserved host. `error.details` lists each `{ field, message }` |
-| `MISSING_RISK_URI` | `400` | The merged record is a `monitorRisk` hook without a `riskUri` |
-| `MISSING_RISK_OPERATOR` | `400` | `riskFields` or `riskThreshold` was sent, and in the merged record a risk field has a limit but no `operator` |
+| `VALIDATION_ERROR` | `400` | A field fails the schema, including a `null` other than for `riskThreshold` and `remindEvery`, or a URL on a private or reserved host. `error.details` lists each `{ field, message }` |
+| `MISSING_RISK_URI` | `400` | The merged record is a `monitorRisk` hook on a feed without a `riskUri` |
+| `MISSING_RISK_FIELDS` | `400` | The merged record is a `monitorRisk` hook without risk fields after its type or source changed, or on a market source. Also when a `riskUri` moves a monitor from the market to a feed and no `riskFields` come with it |
+| `MISSING_RISK_OPERATOR` | `400` | `riskFields`, `riskThreshold` or a new source was sent, and in the merged record a risk field has a limit but no `operator`. A risk field of a market source always needs one |
+| `MISSING_RISK_LIMIT` | `400` | In the merged record, a risk field of a market source has neither a `threshold` nor the hook's `riskThreshold` |
+| `UNKNOWN_MARKET_VALUE` | `400` | In the merged record, a risk field of a market source has a `path` other than `lowestHealthFactor` |
+| `RISK_SOURCE_CONFLICT` | `400` | `riskSource` is `market` and the body also carries a `riskUri` |
+| `REMINDER_NEEDS_CHANGE` | `400` | `remindEvery` is sent and the merged record has `notifyOn` `every` |
+| `MONITOR_ONLY_FIELD` | `400` | `riskSource`, `notifyOn` or `remindEvery` is sent for a hook that is not a `monitorRisk` hook, `remindEvery` also as `null`. `details.field` names it |
 | `MISSING_ACTION_TYPE` | `400` | The merged record is an `afterLiquidation` hook without an `actionType` |
-| `MISSING_WEBHOOK_URL` | `400` | The merged record has `actionType` `inform` and no `webhookUrl` |
+| `MISSING_WEBHOOK_URL` | `400` | The merged record has no `webhookUrl` and is an `inform` action or a `loanAgreement` hook |
 | `INVALID_TRIGGER_HOOKS` | `400` | An ID in `triggerHookIds` is not a hook on this market, or is the hook itself |
 | `KEY_MATERIAL_REJECTED` | `400` | A key in the body, including inside `webhookPayload`, is named for key material |
 | `INVALID_TEXT` | `400` | A text in the body, or a field name, contains a zero byte or a broken character. `details.field` names it |
 | `NESTED_TOO_DEEPLY` | `400` | An object in the body nests more than 100 levels. `details.field` names it |
 | `MISSING_MARKET_ID` | `400` | `marketId` is longer than 100 characters |
 | `MISSING_HOOK_ID` | `400` | `hookId` is longer than 100 characters |
+| `PLAN_REQUIRED` | `403` | Your plan does not include lending hooks |
 | `MARKET_NOT_FOUND` | `404` | No market with this ID belongs to your instance |
 | `HOOK_NOT_FOUND` | `404` | No hook with this ID exists on this market |

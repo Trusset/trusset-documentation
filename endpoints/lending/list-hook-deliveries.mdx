@@ -4,11 +4,11 @@ api: 'GET /lending-external-securities-v2/api/hooks/{marketId}/{hookId}/deliveri
 description: 'List the signed webhook deliveries of a hook with their status and attempts'
 ---
 
-Returns the hook's webhook deliveries, newest first, with pagination counters. Each one is an event queued for the hook's `webhookUrl`: a liquidation announced to an `inform` hook, an [Execute Hook](/endpoints/lending/execute-hook) call on one, or a monitor's breach. Every field of a delivery is read from Trusset's queue, and nothing is sent or retried by this call.
+Returns the hook's webhook deliveries, newest first, with pagination counters. Each one is an event queued for the hook's `webhookUrl`: a liquidation announced to an `inform` hook, an [Execute Hook](/endpoints/lending/execute-hook) call, a monitor's breach, its reminders and its end, or a loan agreement that changed state. Every field of a delivery is read from Trusset's queue, and nothing is sent or retried by this call.
 
-Only an `inform` action queues deliveries, so a hook that never ran one returns an empty list. [Signed deliveries](/endpoints/lending/create-hook#signed-deliveries) describes the request each attempt sends.
+Only an `inform` action and a `loanAgreement` hook queue deliveries, so every other hook returns an empty list. [Signed deliveries](/endpoints/lending/create-hook#signed-deliveries) describes the request each attempt sends.
 
-Delivered and failed deliveries are kept for at least 30 days after they were queued and removed after that, and `total` counts only what is kept. [Delete Hook](/endpoints/lending/delete-hook) removes all of the hook's deliveries at once.
+Delivered and failed deliveries are kept for at least 30 days after they were queued and removed after that, and `total` counts only what is kept. The last delivered `riskBreach` of a monitor that this hook still lists stays longer, until a newer notice of that monitor is delivered. [Delete Hook](/endpoints/lending/delete-hook) removes all of the hook's deliveries at once.
 
 ## Path Parameters
 
@@ -33,7 +33,7 @@ Delivered and failed deliveries are kept for at least 30 days after they were qu
       Deliveries ordered by `createdAt`, newest first.
       <Expandable>
         <ResponseField name="id" type="string">Delivery ID. The body's `id` and the `x-trusset-delivery-id` header carry the same value on every attempt.</ResponseField>
-        <ResponseField name="eventType" type="string">`afterLiquidation` or `riskBreach`, as sent in `x-hook-type`.</ResponseField>
+        <ResponseField name="eventType" type="string">`afterLiquidation`, `riskBreach`, `riskRecovered` or a `loan.agreement.*` event, as sent in `x-hook-type`.</ResponseField>
         <ResponseField name="status" type="string">`PENDING`, `RETRYING`, `DELIVERED` or `FAILED`. See [Delivery status](#delivery-status).</ResponseField>
         <ResponseField name="statusCode" type="integer | null">HTTP status of the last answer. `null` before the first answer, and when the last attempt got no HTTP answer.</ResponseField>
         <ResponseField name="attempts" type="integer">Attempts started, at most 8. An attempt still under way already counts.</ResponseField>
@@ -42,7 +42,7 @@ Delivered and failed deliveries are kept for at least 30 days after they were qu
         <ResponseField name="deliveredAt" type="string | null">When the endpoint answered `2xx`. `null` until then.</ResponseField>
         <ResponseField name="error" type="string | null">Why the last attempt failed. `null` before the first failure and once delivered. See [Retries](#retries).</ResponseField>
         <ResponseField name="createdAt" type="string">When the event was queued.</ResponseField>
-        <ResponseField name="payload" type="object">The JSON body every attempt sends: the hook's `webhookPayload` fields, the event's fields and the fixed fields, as [Signed deliveries](/endpoints/lending/create-hook#signed-deliveries) lists them.</ResponseField>
+        <ResponseField name="payload" type="object">The JSON body every attempt sends: the hook's `webhookPayload` fields, the event's fields and the fixed fields, as [Signed deliveries](/endpoints/lending/create-hook#signed-deliveries) lists them. `test: true` marks a run by hand.</ResponseField>
       </Expandable>
     </ResponseField>
     <ResponseField name="total" type="integer">Total deliveries kept for this hook.</ResponseField>
@@ -61,7 +61,7 @@ Delivered and failed deliveries are kept for at least 30 days after they were qu
 | `DELIVERED` | The endpoint answered `2xx`. Final |
 | `FAILED` | An attempt failed in a way that is not retried, the eighth attempt failed, or the hook was switched off before the next attempt. Final |
 
-A delivery that reaches `DELIVERED`, or `FAILED` after an attempt, also writes one entry to [Get Hook Executions](/endpoints/lending/get-hook-executions) and counts as a run in the hook's `executionCount`. Nothing re-sends a `FAILED` delivery.
+A delivery that reaches `DELIVERED`, or `FAILED` after an attempt, also writes one entry to [Get Hook Executions](/endpoints/lending/get-hook-executions) and counts as a run in the hook's `executionCount`. Nothing re-sends a `FAILED` delivery. For a monitor with `notifyOn: "change"`, a later check queues a new delivery in its place, as [When a monitor notifies](/endpoints/lending/create-hook#when-a-monitor-notifies) describes.
 
 ## Retries
 
@@ -155,6 +155,7 @@ const failed = data.deliveries.filter((d) => d.status === 'FAILED');
           "timestamp": "2026-10-09T06:00:00.120Z",
           "monitorHookId": "hook_003",
           "monitorName": "NAV Publication Monitor",
+          "riskSource": "feed",
           "riskUri": "https://nav.example.com/funds/NYF1",
           "checkedAt": "2026-10-09T06:00:00.098Z",
           "breached": [

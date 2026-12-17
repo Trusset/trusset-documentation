@@ -7,11 +7,14 @@ A hook is a rule Trusset stores and evaluates off chain. It never signs or broad
 
 | `hookType` | Runs | What a run does |
 |---|---|---|
-| `monitorRisk` | On its `checkFrequency`, and on `execute` | Fetches `riskUri` and evaluates `riskFields` against the JSON it returns |
+| `monitorRisk` | On its `checkFrequency`, and on `execute` | Evaluates `riskFields` against the JSON `riskUri` returns, or against the loans of the market with `riskSource: 'market'` |
 | `beforeLiquidation` | When a loan of the market is liquidated, and on `execute` | Evaluates `parameterChecks` against the liquidation's data |
-| `afterLiquidation` | When a loan is liquidated, when a monitor it lists in `triggerHookIds` evaluates to `false`, and on `execute` | Runs its `actionType`: `inform` queues a signed delivery to `webhookUrl`, `buy` returns unsigned bid steps |
+| `afterLiquidation` | When a loan is liquidated, when a monitor it lists in `triggerHookIds` has something to tell, and on `execute` | Runs its `actionType`: `inform` queues a signed delivery to `webhookUrl`, `buy` returns unsigned bid steps |
+| `loanAgreement` | When a [loan agreement](/endpoints/lending/loan-agreements#webhooks) of the market changes state | Queues a signed `loan.agreement.*` delivery to `webhookUrl`. `execute` refuses it with `HOOK_NOT_EXECUTABLE` |
 
 A liquidation runs the active `beforeLiquidation` and `afterLiquidation` hooks of every instance that holds the market, once per liquidation. A liquidation nobody confirmed is picked up from the chain by a check that runs every two minutes, and a hook runs only for liquidations that happened after it was created. [Create Hook](/endpoints/lending/create-hook#when-each-hook-type-runs) describes the timing in full.
+
+Hooks need the Scale plan, and other plans are refused with `PLAN_REQUIRED`. Reading, deleting and switching off with `toggle` work on every plan.
 
 ## Receive liquidation notices
 
@@ -50,7 +53,7 @@ function isFromTrusset(rawBody: string, timestamp: string, signature: string, se
 
 Compute the signature over the body bytes as they arrived, before any JSON parsing. Each retry carries a fresh timestamp and a fresh signature. De-duplicate on `x-trusset-delivery-id`, which stays the same across retries.
 
-The body carries `id`, `event`, `hookId`, `marketId`, `emittedAt` and `timestamp`. A liquidation adds the loan, the amounts, the borrower, the transaction hash and the outcome. A monitor breach adds the monitor and its failing fields. [Signed deliveries](/endpoints/lending/create-hook#signed-deliveries) lists every field and the retry schedule.
+The body carries `id`, `event`, `hookId`, `marketId`, `emittedAt` and `timestamp`. A liquidation adds the loan, the amounts, the borrower, the transaction hash and the outcome. A monitor's `riskBreach` adds the monitor and its failing fields, and `riskRecovered` says the checks pass again. Every delivery an `execute` call sends carries `test: true`, so a receiver can tell a test from a real event. [Signed deliveries](/endpoints/lending/create-hook#signed-deliveries) lists every field and the retry schedule.
 
 A `2xx` answer delivers it. A `5xx`, `408`, `425` or `429` answer, a timeout or a connection failure is retried. Any other answer, a redirect included, fails the delivery for good.
 
@@ -71,9 +74,45 @@ const monitor = await trusset.lending.hooks.create(marketId, {
 })
 ```
 
-The SDK requires `riskUri` and at least one `riskFields` entry for this type. A hook without `checkFrequency` is never scheduled and runs only through `execute`. The scheduler picks a new monitor up at its next wake-up, not at the moment of this call.
+The SDK requires at least one `riskFields` entry for this type, and `riskUri` unless `riskSource` is `'market'`. A hook without `checkFrequency` is never scheduled and runs only through `execute`. The scheduler picks a new monitor up at its next wake-up, not at the moment of this call.
 
-When a monitor evaluates to `false`, every active `afterLiquidation` hook that lists it in `triggerHookIds` acts on the breach. An `inform` hook then sends a `riskBreach` delivery. A `buy` hook only logs that a breach carries no auction to act on.
+### Check a feed first
+
+`probe` reads a URL once and lists the numbers in its answer with the path to each, so you can pick the fields before you create the monitor. It stores nothing.
+
+```typescript
+const feed = await trusset.lending.hooks.probe(marketId, {
+  riskUri: 'https://risk.example.com/issuers/eu-bond-1.json',
+  paths: ['rating.score'],
+})
+
+for (const v of feed.values) console.log(v.path, v.value)
+console.log(feed.missing, feed.notNumeric)
+```
+
+`values` holds at most 50 values in the order of the feed, and `truncated` is `true` when there are more. A path you name in `paths` that the feed does not have is listed in `missing`, and one that holds something other than a number in `notNumeric`. A feed that cannot be read is refused with `RISK_SOURCE_UNREADABLE`.
+
+### Watch the loans of the market
+
+With `riskSource: 'market'` a monitor reads the open loans of the market from the chain instead of a feed. It takes no `riskUri` and knows one value, `lowestHealthFactor`, the lowest health factor among the loans that owe something.
+
+```typescript
+const health = await trusset.lending.hooks.create(marketId, {
+  hookType: 'monitorRisk',
+  name: 'Lowest health factor',
+  riskSource: 'market',
+  riskFields: [{ path: 'lowestHealthFactor', operator: '>=', threshold: 1.1 }],
+  checkFrequency: '5m',
+  notifyOn: 'change',
+  remindEvery: '6h',
+})
+```
+
+Every entry needs an `operator` and a limit. A market with no loan that owes something passes. When the loans or their price cannot be read, or the price is out of date or halted, the check has no result and tells nobody.
+
+### Get told about a breach
+
+A monitor sends nothing itself. It tells every active `inform` hook that lists it in `triggerHookIds`. A `buy` hook only logs that a breach carries no auction to act on.
 
 ```typescript
 await trusset.lending.hooks.create(marketId, {
@@ -85,7 +124,18 @@ await trusset.lending.hooks.create(marketId, {
 })
 ```
 
-`hookId` here is the monitor's id. A hook that lists triggers acts only when every listed hook is active and its last counted run returned `false`.
+`hookId` here is the monitor's id. On a liquidation, a hook that lists triggers acts only when every listed hook is active and its last counted run returned `false`. A notice of one listed monitor is sent without checking the others.
+
+`notifyOn` on the monitor decides when it tells them:
+
+| `notifyOn` | What is sent |
+|---|---|
+| `'every'`, the default | A `riskBreach` for every check that fails |
+| `'change'` | One `riskBreach` when the checks start to fail and one `riskRecovered` when they pass again |
+
+`remindEvery` sends the breach again while it lasts, once that much time has passed since the last notice. It needs `notifyOn: 'change'`. A reminder carries `reminder: true` and `since`, the time the breach was announced. A check that cannot read its source sends nothing and ends no breach.
+
+With `'change'`, a notice that failed for good does not count as sent. A failed `riskBreach` is queued again after 15 minutes while the check still fails, and a breach whose `riskBreach` had failed for good ends without a `riskRecovered`. [When a monitor notifies](/endpoints/lending/create-hook#when-a-monitor-notifies) describes the rules in full.
 
 ## Check a loan before liquidation
 
@@ -101,7 +151,14 @@ await trusset.lending.hooks.create(marketId, {
 
 `threshold` is a plain decimal string, such as `'1.5'` or `'5'`. The SDK refuses anything else before any request, for example `''`, `'1,5'` or `'1.5e3'`, and so does the API.
 
-The checks run against the liquidation's data, not against chain state. A liquidation's data carries `debtValue` and none of the other four parameters, so a check on `healthFactor`, `collateralValue`, `collateralRatio` or `interestAccrued` fails on every liquidation. Those parameters only take effect in a test run where you supply them.
+On a liquidation, `debtValue` is the debt the liquidation takes off the loan, the same figure as `debtOwed` in a delivery. The other four describe the loan as it stood in the block before the liquidation, at the price it was liquidated at:
+
+| `parameter` | Value |
+|---|---|
+| `collateralValue`, `interestAccrued` | An amount in the borrow asset |
+| `healthFactor`, `collateralRatio` | A ratio, so `'1'` is 100 percent |
+
+A value that could not be read from the chain fails its check, with a `reason` in the recorded result. In a test run, the checks read the `loanData` you send.
 
 ## Test a hook
 
@@ -117,7 +174,9 @@ const checkRun = await trusset.lending.hooks.execute(marketId, hookId, {
 console.log(checkRun.result)
 ```
 
-The call answers HTTP 200 whenever the hook ran, including when the hook itself failed. Read the outcome from `success` and `result`. A monitor run lists each evaluated field in `fields`, and a check run lists `checkResults`.
+The call answers HTTP 200 whenever the hook ran, including when the hook itself failed. Read the outcome from `success` and `result`. A monitor run lists each evaluated field in `fields`, with `loanId` and `healthFactor` of the lowest loan on a market source, and a check run lists `checkResults`.
+
+A monitor you run by hand and that fails sends one `riskBreach` with `test: true` to the hooks that list it, whatever its `notifyOn`. A run that passes sends nothing. A run by hand neither starts nor ends a breach.
 
 Executing an `inform` hook sends a real delivery to its `webhookUrl`. The run returns at once with `queued: true` and the `deliveryId`, before anything is sent. Pass an `eventKey` to make the call idempotent: a second call with the same key queues nothing and returns `duplicate: true`. The key is stored with the prefix `manual:`, so a test run never takes the place of a real liquidation, whatever key it carries.
 
@@ -147,15 +206,18 @@ const updated = await trusset.lending.hooks.update(marketId, hookId, { checkFreq
 const paused = await trusset.lending.hooks.toggle(marketId, hookId, false)
 ```
 
-A URL, `checkFrequency`, `actionType` or `riskThreshold` cannot be unset once stored. An inactive hook drops out of everything that runs on its own, and `execute` still runs it when called for it directly. Deliveries it queued before it was paused are not sent any more and end as `FAILED`.
+`null` removes `riskThreshold` and `remindEvery`. A URL, `checkFrequency` or `actionType` cannot be unset once stored. `riskSource: 'market'` drops the stored `riskUri`, and a new `riskUri` switches a market monitor back to a feed. Either switch needs the new `riskFields` in the same call. An inactive hook drops out of everything that runs on its own, and `execute` still runs it when called for it directly. Deliveries it queued before it was paused are not sent any more and end as `FAILED`.
 
 <Warning>
   `remove` deletes the hook, its execution log and its deliveries, including any not yet sent, which are then never sent. It cannot be undone. Other hooks that list the deleted hook in `triggerHookIds` lose its id. One that has no trigger left acts on every liquidation from then on, so pause it with `toggle` or give it another trigger with `update`.
 </Warning>
 
 ```typescript
-await trusset.lending.hooks.remove(marketId, hookId)
+const { unlinkedHooks } = await trusset.lending.hooks.remove(marketId, hookId)
+for (const h of unlinkedHooks) if (h.triggerHookIds.length === 0) await trusset.lending.hooks.toggle(marketId, h.id, false)
 ```
+
+`unlinkedHooks` names the hooks that lost the trigger, each with the `triggerHookIds` it has left.
 
 To stop a hook and keep its history, use `toggle` instead.
 
@@ -184,7 +246,7 @@ const { deliveries } = await trusset.lending.hooks.deliveries(marketId, hookId, 
 for (const d of deliveries) console.log(d.id, d.status, d.attempts, d.error)
 ```
 
-`list` returns every hook on the market, newest first. `get` refuses a hook of another market with `HOOK_NOT_FOUND`. `executions` and `deliveries` return newest first and page with `limit`, from 1 to 200, and `offset`.
+`list` returns every hook on the market, newest first. On both reads `lastDelivery` is the newest delivery of the hook with its `status`, `statusCode` and `error`, and `null` when it has none, for example when the last one was removed after the 30 days deliveries are kept. `lastDeliveryUnread: true` says the deliveries could not be read just then. `get` refuses a hook of another market with `HOOK_NOT_FOUND`. `executions` and `deliveries` return newest first and page with `limit`, from 1 to 200, and `offset`.
 
 The execution log and a hook's `executionCount` are different counts. An unmet trigger, a skipped bid or a short wallet balance adds a log entry without counting as a run. An `inform` run is logged when its delivery is delivered or fails for good, not when it is queued.
 
@@ -196,6 +258,7 @@ A delivery's `status` is `PENDING`, `RETRYING`, `DELIVERED` or `FAILED`. Deliver
 |---|---|
 | `hooks.list` | [List Hooks](/endpoints/lending/list-hooks) |
 | `hooks.get` | [Get Hook](/endpoints/lending/get-hook) |
+| `hooks.probe` | [Check Risk Feed](/endpoints/lending/probe-risk-feed) |
 | `hooks.create` | [Create Hook](/endpoints/lending/create-hook) |
 | `hooks.update` | [Update Hook](/endpoints/lending/update-hook) |
 | `hooks.toggle` | [Toggle Hook](/endpoints/lending/toggle-hook) |

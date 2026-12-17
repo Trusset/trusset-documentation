@@ -7,16 +7,16 @@ description: 'Create a risk monitor, a pre-liquidation check or a post-liquidati
 Creates a hook on a lending market and returns `201` with the stored record. A hook is a rule Trusset evaluates off-chain. Creating one writes nothing on-chain, so there is nothing to sign or confirm.
 
 <Note>
-  Needs the Scale plan, which includes lending hooks. Other plans get `403 PLAN_REQUIRED`. Hooks set up before keep running, and reading or deleting them works on every plan. See [Plans and Limits](/endpoints/plans-and-limits).
+  Needs the Scale plan, which includes lending hooks. Other plans get `403 PLAN_REQUIRED`. Hooks set up before keep running, and reading, switching off or deleting them works on every plan. See [Plans and Limits](/endpoints/plans-and-limits).
 </Note>
 
 ## When each hook type runs
 
 | `hookType` | Runs | What a run does |
 |---|---|---|
-| `monitorRisk` | On its `checkFrequency`, and on [Execute Hook](/endpoints/lending/execute-hook) | Fetches `riskUri` and evaluates `riskFields` against the JSON response. An evaluation of `false` runs every active `afterLiquidation` hook that lists this monitor in `triggerHookIds`. A fetch error does not |
+| `monitorRisk` | On its `checkFrequency`, and on [Execute Hook](/endpoints/lending/execute-hook) | Reads its source and evaluates `riskFields` against it. The source is the JSON `riskUri` returns, or the loans of the market with `riskSource: "market"`. Every active `afterLiquidation` hook with an `inform` action that lists this monitor in `triggerHookIds` is told, as [When a monitor notifies](#when-a-monitor-notifies) describes. A source that cannot be read is no result and tells nobody |
 | `beforeLiquidation` | When a loan of the market is liquidated, and on [Execute Hook](/endpoints/lending/execute-hook) | Evaluates `parameterChecks` against the liquidation's data, or the `loanData` sent with that call. The result blocks nothing |
-| `afterLiquidation` | When a loan of the market is liquidated, on [Execute Hook](/endpoints/lending/execute-hook), and when a monitor it lists in `triggerHookIds` evaluates to `false` | Runs its `actionType`: `inform` queues a signed delivery to `webhookUrl`, `buy` returns unsigned bid steps |
+| `afterLiquidation` | When a loan of the market is liquidated, on [Execute Hook](/endpoints/lending/execute-hook), and when a monitor it lists in `triggerHookIds` has something to tell | Runs its `actionType`: `inform` queues a signed delivery to `webhookUrl`, `buy` returns unsigned bid steps |
 | `loanAgreement` | When a [loan agreement](/endpoints/lending/loan-agreements#webhooks) of the market changes state, for the bank and the requesting instance only | Queues a signed `loan.agreement.*` delivery to `webhookUrl`, which it requires. [Execute Hook](/endpoints/lending/execute-hook) refuses it with `409 HOOK_NOT_EXECUTABLE` |
 
 A liquidation runs the active `beforeLiquidation` and `afterLiquidation` hooks of every instance that holds the market, once per liquidation, whichever confirm or sync records it first. A liquidation whose atomic sale has not been read back yet runs them once it is.
@@ -26,6 +26,25 @@ A liquidation that nobody confirmed, for example one made by an outside keeper o
 A hook runs only for liquidations that happened after it was created: creating a hook never replays the market's earlier liquidations to it.
 
 A failing check records its result and does not stop the liquidation. A `buy` action runs only when the liquidation opened an auction. A monitor's breach runs only `inform` actions, because a breach carries no auction to act on.
+
+## When a monitor notifies
+
+A monitor sends nothing itself. It tells the active `inform` hooks that list it in `triggerHookIds`, each with its own signed delivery. `notifyOn` on the monitor decides when:
+
+| `notifyOn` | What is sent |
+|---|---|
+| `every`, the default | A `riskBreach` for every check that fails. A check that passes sends nothing |
+| `change` | One `riskBreach` when the checks start to fail and one `riskRecovered` when they pass again. Nothing is sent in between, unless `remindEvery` is set or the notice failed for good |
+
+With `remindEvery`, a monitor that still fails sends another `riskBreach` once that time has passed since its last notice. It carries `reminder: true`, and `since` says when the breach was first announced. A reminder goes out with a check, so it is never sent more often than `checkFrequency`.
+
+With `change`, a notice that failed for good does not count as sent. A `riskBreach` that failed is queued again as a new delivery, by the first check that still fails once 15 minutes have passed since its last attempt. A `riskRecovered` that failed is queued again the same way while the checks pass. When every `riskBreach` of a breach had failed for good by the time the breach ends, no `riskRecovered` is sent. A `riskBreach` that is still being retried counts as sent, so its `riskRecovered` can arrive even if that `riskBreach` fails in the end.
+
+A check that cannot read its source has no result. It sends nothing and ends no breach. On a market source that includes a price that is missing, out of date or halted.
+
+The state belongs to the monitor, not to a loan. When a second loan falls below the limit during a breach, `change` sends nothing new for it. The next reminder names the loan that is lowest at that moment. Changing the source of a monitor, or the limit the open breach was announced for, starts over: the next check that fails sends a new `riskBreach`.
+
+A delivery that is retried can arrive after a later one. Order the notices of a monitor by `checkedAt`.
 
 ## Signed deliveries
 
@@ -40,10 +59,14 @@ Each delivery is a `POST` with these headers:
 | `x-webhook-signature` | HMAC-SHA256, hex, keyed with the hook's `webhookSecret` string exactly as returned, over the `x-webhook-timestamp` value, a dot and the raw body. Absent when the hook holds no secret, which its `signed: false` shows |
 | `x-webhook-timestamp` | Unix seconds when the attempt is sent. Each retry carries a fresh one, and a fresh signature |
 | `x-trusset-delivery-id` | The delivery `id`, the same on every retry |
-| `x-hook-id`, `x-hook-type` | The hook and the event: `afterLiquidation` or `riskBreach` |
+| `x-hook-id`, `x-hook-type` | The hook and the event: `afterLiquidation`, `riskBreach`, `riskRecovered` or a `loan.agreement.*` event |
 | `user-agent` | `Trusset-Lending-Hook/1.0` |
 
-The body carries `id`, `event`, `hookId`, `marketId`, `emittedAt` and `timestamp`, the last two both the time the event was queued. A liquidation adds `loanId`, `marketLiquidationId`, `auctionId`, `collateralAmount`, `debtOwed`, `borrower`, `txHash` and `marketAddress`. `debtOwed` is the debt this liquidation takes off the loan, which under a close factor below 100 percent is a part of what the loan owed. `totalDebtAtSeizure` is what the loan owed when it was liquidated, `remainingDebt` is the difference, and `loanClosed` says whether this liquidation closed the loan. It is read from the chain as the liquidation left the loan, at the liquidation's block when the loan has changed since. A repayment made after the liquidation does not turn it to `true`, also when it is mined later in the same block. A loan also closes when the liquidation takes its last collateral, so `loanClosed: true` beside a `remainingDebt` above zero is a loan closed with a residual. `totalDebtAtSeizure` and `remainingDebt` read `null` when the market or its record of this liquidation could not be read, and `loanClosed` reads `null` when the loan could not be read as the liquidation left it. `borrower` and `marketAddress` are lowercase on every liquidation the platform reports. A run made through [Execute Hook](/endpoints/lending/execute-hook) forwards them as sent. It also adds the outcome: `realization` (`ATOMIC`, `ROUTER` or `VENUE`), the atomic sale's `buyer`, `proceeds`, `surplus` and `reserve` as [Liquidate Loan](/endpoints/lending/liquidate) returns them, and `payee`, the loan's pay-to address. A field with no value reads `null`. A breach adds `monitorHookId`, `monitorName`, `riskUri`, `checkedAt`, `breached` with the failing fields and their values, and `fields`.
+The body carries `id`, `event`, `hookId`, `marketId`, `emittedAt` and `timestamp`, the last two both the time the event was queued. A liquidation adds `loanId`, `marketLiquidationId`, `auctionId`, `collateralAmount`, `debtOwed`, `borrower`, `txHash` and `marketAddress`. `debtOwed` is the debt this liquidation takes off the loan, which under a close factor below 100 percent is a part of what the loan owed. `totalDebtAtSeizure` is what the loan owed when it was liquidated, `remainingDebt` is the difference, and `loanClosed` says whether this liquidation closed the loan. It is read from the chain as the liquidation left the loan, at the liquidation's block when the loan has changed since. A repayment made after the liquidation does not turn it to `true`, also when it is mined later in the same block. A loan also closes when the liquidation takes its last collateral, so `loanClosed: true` beside a `remainingDebt` above zero is a loan closed with a residual. `totalDebtAtSeizure` and `remainingDebt` read `null` when the market or its record of this liquidation could not be read, and `loanClosed` reads `null` when the loan could not be read as the liquidation left it. `borrower` and `marketAddress` are lowercase on every liquidation the platform reports. A run made through [Execute Hook](/endpoints/lending/execute-hook) forwards them as sent. It also adds the outcome: `realization` (`ATOMIC`, `ROUTER` or `VENUE`), the atomic sale's `buyer`, `proceeds`, `surplus` and `reserve` as [Liquidate Loan](/endpoints/lending/liquidate) returns them, and `payee`, the loan's pay-to address. A field with no value reads `null`.
+
+A `riskBreach` adds `monitorHookId`, `monitorName`, `riskSource`, `riskUri`, `checkedAt`, `breached` with the failing fields and their values, and `fields`. `riskUri` is `null` for a market source, which adds `loanId` and `healthFactor` of the loan with the lowest health factor instead. A reminder adds `reminder: true` and `since`. A `riskRecovered` carries the same fields with an empty `breached`, and `since`, the `checkedAt` of the notice that announced the breach, or `null` when that moment is not known.
+
+Every notice a run through [Execute Hook](/endpoints/lending/execute-hook) sends carries `test: true`. A notice without `test` comes from a real event: a liquidation, a scheduled check or a loan agreement.
 
 The signing secret is returned once, as `webhookSecret`, when the hook is created. Store it then. [Rotate Hook Secret](/endpoints/lending/rotate-hook-secret) issues a new one, and [List Hook Deliveries](/endpoints/lending/list-hook-deliveries) lists the deliveries with their status, attempts and last error.
 
@@ -64,15 +87,21 @@ A monitor is due once `checkFrequency` has passed since its last run, and a new 
 </ParamField>
 
 <ParamField body="name" type="string">
-  Display name, 1 to 128 characters. Defaults to `Risk Monitor`, `Pre-Liquidation Check` or `Post-Liquidation Action` by hook type.
+  Display name, 1 to 128 characters. Defaults to `Risk Monitor`, `Pre-Liquidation Check`, `Post-Liquidation Action` or `Loan Agreement Events` by hook type.
 </ParamField>
 
 <ParamField body="riskUri" type="string">
-  URL a monitor fetches on each run, at most 2048 characters. Required for `monitorRisk`.
+  URL a monitor fetches on each run, at most 2048 characters. Required for `monitorRisk`, unless `riskSource` is `market`. [Check Risk Feed](/endpoints/lending/probe-risk-feed) reads a URL once and lists the values a check can use, before you create the monitor.
+</ParamField>
+
+<ParamField body="riskSource" type="string" default="feed">
+  What a monitor reads. `feed` fetches `riskUri`. `market` reads the open loans of this market from the chain on every run, takes no `riskUri`, and knows one value, `lowestHealthFactor`. `monitorRisk` only.
 </ParamField>
 
 <ParamField body="riskFields" type="array">
   Checks applied to the JSON body `riskUri` returns, at most 20. Required and non-empty for `monitorRisk`. Evaluation stops at the first field that fails.
+
+  With `riskSource: "market"`, every entry has the `path` `lowestHealthFactor`, an `operator` and a limit, its own `threshold` or the hook's `riskThreshold`. The value is the lowest health factor among the market's loans that owe something, compared without rounding. A market with no such loan passes.
   <Expandable>
     <ParamField body="path" type="string" required>Dot-notation path into the response body, 1 to 256 characters. A field fails when the path resolves to nothing: a key that is missing, a value of `null`, or a name the object only inherits, such as `constructor`.</ParamField>
     <ParamField body="operator" type="string">One of `>`, `>=`, `<`, `<=`, `==`, `!=`. Compared against `threshold`, or against the hook's `riskThreshold` when the field has none. A field without an operator passes whenever its path resolves, and is refused with `MISSING_RISK_OPERATOR` when it has a limit.</ParamField>
@@ -86,6 +115,14 @@ A monitor is due once `checkFrequency` has passed since its last run, and a new 
 
 <ParamField body="checkFrequency" type="string">
   Polling interval for `monitorRisk`. One of `1m`, `5m`, `15m`, `30m`, `1h`, `6h`, `12h`, `24h`. A hook without a `checkFrequency` is never scheduled and only runs when triggered manually.
+</ParamField>
+
+<ParamField body="notifyOn" type="string" default="every">
+  When a monitor tells the hooks that list it. `every` on each check that fails, `change` once when the checks start to fail and once when they pass again. See [When a monitor notifies](#when-a-monitor-notifies). `monitorRisk` only.
+</ParamField>
+
+<ParamField body="remindEvery" type="string">
+  Sends the breach again while it lasts, once this much time has passed since the last notice. One of the `checkFrequency` values, or `null` for no reminder. Needs `notifyOn: "change"`. `monitorRisk` only.
 </ParamField>
 
 <ParamField body="parameterChecks" type="array">
@@ -106,15 +143,15 @@ A monitor is due once `checkFrequency` has passed since its last run, and a new 
 </ParamField>
 
 <ParamField body="webhookUrl" type="string">
-  Destination of an `inform` action, at most 2048 characters. Required whenever `actionType` is `inform`.
+  Destination of an `inform` action or of a `loanAgreement` hook, at most 2048 characters. Required whenever `actionType` is `inform`, and for every `loanAgreement` hook.
 </ParamField>
 
 <ParamField body="webhookPayload" type="object">
-  Extra fields merged into the `inform` body. The fixed fields listed under [Signed deliveries](#signed-deliveries) overwrite a key of the same name.
+  Extra fields merged into the body of every delivery. The fixed fields listed under [Signed deliveries](#signed-deliveries) overwrite a key of the same name. A key named `test` is left out, because `test` marks a run by hand.
 </ParamField>
 
 <ParamField body="triggerHookIds" type="array">
-  IDs of other hooks on the same market, at most 10. An `afterLiquidation` hook that lists any acts on a liquidation or an [Execute Hook](/endpoints/lending/execute-hook) call only when every listed hook is active and its last counted run returned `false`. Otherwise the run records `Trigger condition not met` and does nothing. A breach of one listed monitor sends its `riskBreach` delivery without checking the others.
+  IDs of other hooks on the same market, at most 10. An `afterLiquidation` hook that lists any acts on a liquidation or an [Execute Hook](/endpoints/lending/execute-hook) call only when every listed hook is active and its last counted run returned `false`. Otherwise the run records `Trigger condition not met` and does nothing. A notice of one listed monitor is sent without checking the others.
 </ParamField>
 
 ## Response Fields
@@ -133,7 +170,22 @@ curl -X POST "https://api.trusset.org/lending-external-securities-v2/api/hooks/{
     "name": "NAV Publication Monitor",
     "riskUri": "https://nav.example.com/funds/NYF1",
     "riskFields": [{ "path": "ageHours", "operator": "<", "threshold": 36 }],
-    "checkFrequency": "6h"
+    "checkFrequency": "6h",
+    "notifyOn": "change",
+    "remindEvery": "24h"
+  }'
+```
+```bash cURL (loans of the market)
+curl -X POST "https://api.trusset.org/lending-external-securities-v2/api/hooks/{marketId}" \
+  -H "X-API-Key: trusset_your_key_here" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "hookType": "monitorRisk",
+    "name": "Lowest health factor",
+    "riskSource": "market",
+    "riskFields": [{ "path": "lowestHealthFactor", "operator": ">=", "threshold": 1.1 }],
+    "checkFrequency": "5m",
+    "notifyOn": "change"
   }'
 ```
 ```typescript TypeScript
@@ -168,10 +220,13 @@ const { data: hook } = await res.json();
     "hookType": "monitorRisk",
     "name": "NAV Publication Monitor",
     "active": true,
+    "riskSource": "feed",
     "riskUri": "https://nav.example.com/funds/NYF1",
     "riskFields": [{ "path": "ageHours", "operator": "<", "threshold": 36 }],
     "riskThreshold": null,
     "checkFrequency": "6h",
+    "notifyOn": "change",
+    "remindEvery": "24h",
     "parameterChecks": [],
     "triggerHookIds": [],
     "actionType": null,
@@ -206,6 +261,18 @@ const { data: hook } = await res.json();
   }
 }
 ```
+```json Error - Reminder Without Change
+{
+  "success": false,
+  "data": null,
+  "error": {
+    "code": "REMINDER_NEEDS_CHANGE",
+    "message": "remindEvery needs notifyOn change. With notifyOn every, each failed check already sends a notice.",
+    "field": "remindEvery",
+    "details": { "field": "remindEvery" }
+  }
+}
+```
 ```json Error - Private Host
 {
   "success": false,
@@ -226,11 +293,17 @@ const { data: hook } = await res.json();
 | Code | HTTP | Cause |
 |---|---|---|
 | `VALIDATION_ERROR` | `400` | A field fails the schema, including a URL on a private or reserved host. `error.details` lists each `{ field, message }` |
-| `MISSING_RISK_URI` | `400` | `hookType` is `monitorRisk` and `riskUri` is absent |
+| `MISSING_RISK_URI` | `400` | `hookType` is `monitorRisk`, `riskSource` is not `market`, and `riskUri` is absent |
 | `MISSING_RISK_FIELDS` | `400` | `hookType` is `monitorRisk` and `riskFields` is absent or empty |
-| `MISSING_RISK_OPERATOR` | `400` | A risk field has no `operator` although it has a `threshold`, or the hook has a `riskThreshold`. The limit would never be checked |
+| `MISSING_RISK_OPERATOR` | `400` | A risk field has no `operator` although it has a `threshold`, or the hook has a `riskThreshold`. The limit would never be checked. A risk field of a market source always needs one. `error.field` names it, such as `riskFields.0.operator` |
+| `MISSING_RISK_LIMIT` | `400` | A risk field of a market source has neither a `threshold` nor the hook's `riskThreshold`. `details.field` names it |
+| `UNKNOWN_MARKET_VALUE` | `400` | A risk field of a market source has a `path` other than `lowestHealthFactor`. `details.field` names it |
+| `RISK_SOURCE_CONFLICT` | `400` | `riskSource` is `market` and the body also carries a `riskUri` |
+| `REMINDER_NEEDS_CHANGE` | `400` | `remindEvery` is set while `notifyOn` is `every` |
+| `MONITOR_ONLY_FIELD` | `400` | `riskSource`, `notifyOn` or `remindEvery` is sent for a hook that is not a `monitorRisk` hook, `remindEvery` also as `null`. `details.field` names it |
 | `MISSING_ACTION_TYPE` | `400` | `hookType` is `afterLiquidation` and `actionType` is absent |
-| `MISSING_WEBHOOK_URL` | `400` | `actionType` is `inform` and `webhookUrl` is absent, on any hook type |
+| `MISSING_WEBHOOK_URL` | `400` | `webhookUrl` is absent and `actionType` is `inform`, on any hook type, or `hookType` is `loanAgreement` |
+| `PLAN_REQUIRED` | `403` | Your plan does not include lending hooks |
 | `INVALID_TRIGGER_HOOKS` | `400` | An ID in `triggerHookIds` is not a hook on this market |
 | `KEY_MATERIAL_REJECTED` | `400` | A key in the body, including inside `webhookPayload`, is named for key material, such as `privateKey` or `mnemonic` |
 | `INVALID_TEXT` | `400` | A text in the body, or a field name, contains a zero byte or a broken character. `details.field` names it |

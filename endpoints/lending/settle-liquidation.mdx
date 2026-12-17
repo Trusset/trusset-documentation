@@ -45,7 +45,7 @@ Before it returns the calldata, the endpoint waits for a block past the market's
 </ParamField>
 
 <Note>
-  The wallet that signs must hold `OPERATOR_ROLE` on the router. This endpoint checks the role against your instance's primary verified wallet, since it takes no signer address. If that wallet lacks the role, the calldata is not returned: the response carries `ROUTER_OPERATOR_ROLE_MISSING` along with the `calldata` that grants it. A wallet that holds the `settleLiquidation` function permission on the router passes the check as well. One granted before the router honours function permissions is refused with `PERMISSION_INACTIVE`. When `usdcProceeds` is greater than zero the signing wallet must also hold the proceeds, since settlement pulls them from it.
+  The wallet that signs must hold `OPERATOR_ROLE` on the router. This endpoint checks the role against `signerAddress`, or against your instance's primary verified wallet without one. If that wallet lacks the role, the calldata is not returned: the response carries `ROUTER_OPERATOR_ROLE_MISSING` along with the `calldata` that grants it. A wallet that holds the `settleLiquidation` function permission on the router passes the check as well. One granted before the router honours function permissions is refused with `PERMISSION_INACTIVE`. When `usdcProceeds` is greater than zero the signing wallet must also hold the proceeds, since settlement pulls them from it. With a `signerAddress` that holds less, nothing is built and the call is refused with `INSUFFICIENT_BALANCE`. Without one, the steps come back with a warning about the primary verified wallet. A balance that cannot be read stops nothing.
 </Note>
 
 ## Settle at Zero
@@ -65,6 +65,7 @@ A zero final payment is accepted in two cases. The router already holds proceeds
     <ResponseField name="heldBy" type="string">`PERMISSION` when the signer passes through the `settleLiquidation` function permission rather than `OPERATOR_ROLE`. Absent otherwise, and on a confirm with `txHash`.</ResponseField>
     <ResponseField name="permission" type="string">`settleLiquidation`, the function permission the signer holds. Present only with `heldBy`.</ResponseField>
     <ResponseField name="steps" type="array">Ordered `approve` on the borrow asset, then `settleLiquidation`. Returned when `txHash` is omitted. The approve step is omitted when `usdcProceeds` is zero, leaving `settleLiquidation` as the only step.</ResponseField>
+    <ResponseField name="warnings" type="array">Present when no `signerAddress` was sent and your instance's primary verified wallet holds less than `usdcProceeds`. One `{ code: "INSUFFICIENT_BALANCE", message, details }`, where `details` carries `payer`, `balance`, `required` and `shortfall`, each amount also in base units as `balanceRaw`, `requiredRaw` and `shortfallRaw`. The steps work for a signer that holds the proceeds. Returned when `txHash` is omitted.</ResponseField>
     <ResponseField name="usdcProceeds" type="string">What the market's record settled over in this transaction, read from the market's own event: the router's cash plus any auction cash the market held. Falls back to the router's figure when the market emitted none. Returned when confirming with `txHash`.</ResponseField>
     <ResponseField name="finalLegProceeds" type="string">What this transaction itself deposited, which is the `usdcProceeds` you sent. Returned when confirming with `txHash`.</ResponseField>
     <ResponseField name="settlement" type="object">
@@ -219,6 +220,25 @@ const { data: settled } = await confirmed.json();
   }
 }
 ```
+```json Error - Proceeds Not In The Wallet
+{
+  "success": false,
+  "error": {
+    "code": "INSUFFICIENT_BALANCE",
+    "message": "Wallet 0x1234f9a07c6b53d81e2a4f70c9b385d6014a7e52 holds 4000.0 USDC, less than the 11600.0 USDC this settlement takes from it, so the settlement would revert after the approval and nothing was built. Add 7600.0 USDC to this wallet, then retry.",
+    "txHash": null,
+    "details": {
+      "payer": "0x1234f9a07c6b53d81e2a4f70c9b385d6014a7e52",
+      "balance": "4000.0",
+      "balanceRaw": "4000000000",
+      "required": "11600.0",
+      "requiredRaw": "11600000000",
+      "shortfall": "7600.0",
+      "shortfallRaw": "7600000000"
+    }
+  }
+}
+```
 ```json Error - Nothing Collected
 {
   "success": false,
@@ -249,8 +269,9 @@ const { data: settled } = await confirmed.json();
 | `AMBIGUOUS_LIQUIDATION_ID` | `400` | This ID exists on more than one market in your instance. The error carries `candidates`; resend with `marketId` |
 | `ALREADY_SETTLED` | `400` | The liquidation is already settled, or it is written off and its router record is closed |
 | `NO_PROCEEDS_COLLECTED` | `400` | Zero was submitted, the router holds no proceeds and the market holds no auction cash for the record |
+| `INSUFFICIENT_BALANCE` | `400` | `signerAddress` is sent and that wallet holds less of the borrow asset than `usdcProceeds`. Nothing was built. The message names the wallet, what it holds and what is missing. `details` carries `payer`, `balance`, `required` and `shortfall`, each amount also in base units as `balanceRaw`, `requiredRaw` and `shortfallRaw` |
 | `WALLET_NOT_CONFIGURED` | `400` | No verified wallet is registered on this instance to resolve the signer against |
-| `ROUTER_OPERATOR_ROLE_MISSING` | `400` | Your instance's primary verified wallet lacks `OPERATOR_ROLE` and the `settleLiquidation` permission. The error carries grant `calldata` |
+| `ROUTER_OPERATOR_ROLE_MISSING` | `400` | The `signerAddress`, or your instance's primary verified wallet without one, lacks `OPERATOR_ROLE` and the `settleLiquidation` permission. The error carries grant `calldata` |
 | `PERMISSION_INACTIVE` | `409` | The wallet holds the `settleLiquidation` permission, but the router runs an implementation that does not honour it yet. It takes effect once the router is upgraded |
 | `TX_NOT_VERIFIED` | `400` | The confirmed transaction settles a different liquidation |
 | `SETTLE_TX_REVERTED` | `400` | The settlement could not be prepared or recorded, for example because `usdcProceeds` has more decimals than the borrow asset or a chain read failed. `error.txHash` carries the hash when one exists |
