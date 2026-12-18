@@ -1,0 +1,134 @@
+---
+title: 'Loan Rules'
+description: 'What a market does when a loan is created, increased, repaid, closed or liquidated: require an approval, refuse the loan, or notify a role'
+---
+
+A loan rule tells a market what to do when something happens to a loan. Every rule reads the same way: **when** a trigger fires, **if** the amount meets a condition, then **require** an approval, **refuse** the loan or **notify** roles.
+
+Two things most markets want are rules:
+
+- A **loan limit** is a `refuse` rule.
+- An **approval above an amount** is a `require` rule.
+
+The Issuer Portal shows loan rules as **Hooks** on the page of a market. The older [lending hooks](/endpoints/lending/list-hooks), which send liquidation and risk webhooks and block nothing, are unchanged. The portal lists them in the same dialog under **Notifications**.
+
+## The rule model
+
+| Part | Field | Values |
+|---|---|---|
+| When | `trigger` | `loan.created`, `loan.increased`, `loan.repaid`, `loan.closed` or `loan.liquidated` |
+| If | `condition` | `null` for every loan, or `{ "field": "amount", "op", "value" }`. `op` is `gte` or `gt`. `value` is a whole number in the smallest unit of the borrow asset, as a string of digits |
+| Then | `action` | `require`, `refuse` or `notify` |
+| | `requireRoles` | On `require`: the 1 to 4 roles that each have to approve |
+| | `notifyRoles` | The custom roles that are told, up to 8. A `notify` rule names at least one |
+| | `alsoOnIncrease` | On a `loan.created` rule: the rule also applies when the loan draws more |
+| | `active` | `false` switches the rule off without deleting it |
+
+Roles are named by reference: `role:<id>` for a custom [role](/endpoints/lending/roles), or one of the four `std:` references for a standard role. Only custom roles can be notified.
+
+## What a rule never blocks
+
+Only new credit can be held back: opening a loan and drawing more. `require` and `refuse` exist for `loan.created` and `loan.increased` and for nothing else.
+
+Repayment, closing a loan, the return of collateral, liquidation and a liquidity provider's withdrawal never depend on a rule.
+
+## Enforced on chain, told off chain
+
+`require` and `refuse` rules are enforced by the market's rules contract. Each market has its own: one per market, without an owner and not upgradeable. The market names it where it names an approvals contract, so a market runs either loan rules or [approve-only loans](/endpoints/lending/loan-approvals), never both.
+
+`notify` rules, and the `notifyRoles` of any rule, are served by Trusset. They need no transaction and take effect at once. See [Loan Events](/endpoints/lending/loan-events).
+
+## Loan limit
+
+A loan limit is a `refuse` rule on `loan.created`. This one lets the market lend at most 500,000 of a six-decimal asset per loan:
+
+```json
+{
+  "trigger": "loan.created",
+  "condition": { "field": "amount", "op": "gt", "value": "500000000000" },
+  "action": "refuse"
+}
+```
+
+- **The limit counts per loan, not per borrower.** A borrower with two loans has the limit on each.
+- **It binds further draws.** `alsoOnIncrease` is always `true` on a loan limit. For a further draw the contract compares the loan's principal plus the draw.
+- `gt` refuses amounts above the value, `gte` refuses the value itself too. A `refuse` rule always needs a condition.
+- A matching `refuse` rule wins over every `require` rule.
+
+A refused draw answers `409 LOAN_REFUSED_BY_RULE` on [Open Loan](/endpoints/lending/open-loan#loans-under-loan-rules) and [Borrow More](/endpoints/lending/borrow-more), with the limit in `details`.
+
+## Approval above an amount
+
+A `require` rule names the roles that have to approve. This one asks the credit desk for every loan of 100,000 or more:
+
+```json
+{
+  "trigger": "loan.created",
+  "condition": { "field": "amount", "op": "gte", "value": "100000000000" },
+  "action": "require",
+  "requireRoles": ["role:cmb1x2y3z0001abcd1234efgh"],
+  "notifyRoles": ["role:cmb1x2y3z0001abcd1234efgh"]
+}
+```
+
+- Without a condition, every loan needs the approval.
+- **Every role approves with its own wallet.** When several `require` rules match, the loan needs every role of all of them. One wallet cannot approve for two roles, and the borrower cannot approve their own loan.
+- **The market admin does not stand in for a role.** To let the admin approve, name `std:MARKET_ADMIN` in the rule.
+- On `loan.created`, `alsoOnIncrease` defaults to `true`. For a further draw the condition reads the principal plus the draw, and the approval covers the draw.
+- An approval covers one draw of the requested amount and runs at most 30 days. The draw consumes every approval of that borrower and loan.
+
+[Loan approvals under rules](/endpoints/lending/loan-approvals#markets-with-loan-rules) describes the request and the approval calls.
+
+## Apply: the steps a wallet signs
+
+Creating, changing, switching off or deleting a `require` or `refuse` rule changes Trusset's record only. The chain enforces the new set once a wallet signs it. [Apply Rules](/endpoints/lending/apply-rules) builds one transaction per call, and Trusset never signs.
+
+| Step | Transaction | Who signs |
+|---|---|---|
+| `CREATE_RULES` | `createLoanRules(market)` on the rules factory. Once per market | Any verified wallet of your instance |
+| `SET_RULES` | `setRules` on the rules contract, with the full set | The market admin, or a wallet holding `LOAN_RULES_ROLE` |
+| `SET_GATE` | `setLoanApprovals(rulesContract)` on the market | The market admin, or a wallet with the `setLoanApprovals` permission |
+| `CLEAR_GATE` | `setLoanApprovals` with the zero address, when no rule is left to enforce | The market admin, or a wallet with the `setLoanApprovals` permission |
+| `EMPTY_RULES` | `setRules` with an empty set, in place of `CLEAR_GATE` when your instance can only set rules | A wallet holding `LOAN_RULES_ROLE` |
+
+A first apply takes up to three signatures: `CREATE_RULES`, `SET_RULES`, `SET_GATE`. Later changes take one. The rules are always written before the market points at them.
+
+<Warning>
+  An apply on a market that already enforces rules, or that runs approve-only loans, makes the approvals given so far void. Open loan requests have to be approved again.
+</Warning>
+
+## Status
+
+A `require` or `refuse` rule carries `status`: `enforced` when the chain enforces exactly this rule, `unsigned` otherwise. A `notify` rule carries `status: null`.
+
+| Issuer Portal | API | Meaning |
+|---|---|---|
+| **Active** | `active: true` and `status` is `enforced` or `null` | The rule is in force |
+| **Sign to apply** | `active: true`, `status: "unsigned"` | Recorded, and not on chain yet |
+| **Sign to apply** | `active: false`, `status: "enforced"` | Switched off, and still enforced until the next apply |
+| **Off** | `active: false` and `status` is `unsigned` or `null` | Not in force |
+| **On chain only** | An entry of `external` | The rules contract holds a rule that no record matches: one set outside Trusset, or the signed form of a rule changed or deleted since. The next apply removes it |
+
+## Limits
+
+| Limit | Value |
+|---|---|
+| Rules per market | 20 |
+| Active `require` and `refuse` rules per market | 8 |
+| Roles in `requireRoles` | 1 to 4 |
+| Roles in `notifyRoles` | 0 to 8 |
+| Approval validity | At most 30 days on chain, 1 to 696 hours through the API |
+
+## Plan
+
+Creating a rule and changing one need the Scale plan, which includes lending hooks. Reading, switching a rule off, deleting and [Apply Rules](/endpoints/lending/apply-rules) are open on every plan, so a market can always be brought back in line. See [Plans and Limits](/endpoints/plans-and-limits).
+
+## Routes
+
+| Route | What it does |
+|---|---|
+| [List Rules](/endpoints/lending/list-rules) | Reads the rules, what the chain enforces and what is left to sign |
+| [Create Rule](/endpoints/lending/create-rule) | Records a rule |
+| [Update Rule](/endpoints/lending/update-rule) | Changes a rule or switches it off |
+| [Delete Rule](/endpoints/lending/delete-rule) | Deletes a rule |
+| [Apply Rules](/endpoints/lending/apply-rules) | Builds the next transaction to sign, and confirms it |

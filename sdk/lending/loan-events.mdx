@@ -1,0 +1,90 @@
+---
+title: "Loan Events"
+description: "Verify and read the signed events Trusset sends to the HTTPS address of a role"
+---
+
+<Note>
+  Available from `@trusset/sdk` 0.14.0.
+</Note>
+
+A custom [role](/sdk/lending/roles) with an HTTPS address is sent the [loan events](/endpoints/lending/loan-events) of a market: `loan.created`, `loan.increased`, `loan.repaid`, `loan.closed`, `loan.liquidated`, `loan.approval_required` and `loan.approved`. `readLoanEvent` verifies a delivery and returns the typed event.
+
+## Verify and read a delivery
+
+`readLoanEvent` checks the signature over the raw body and returns the event. It throws a `ValidationError` when the signature does not match, when the timestamp is more than five minutes off, and when the envelope's `version` is not `1`.
+
+Pass the body exactly as it arrived. A body that was parsed and serialized again no longer matches its signature, so read the raw bytes before any JSON middleware runs.
+
+```typescript
+import express from 'express'
+import { readLoanEvent, ValidationError } from '@trusset/sdk'
+
+const app = express()
+const processed = new Set<string>()
+
+app.post('/hooks/credit-desk', express.raw({ type: 'application/json' }), async (req, res) => {
+  try {
+    const event = await readLoanEvent({
+      payload: req.body,
+      signature: req.header('x-webhook-signature'),
+      timestamp: req.header('x-webhook-timestamp'),
+      secret: process.env.TRUSSET_ROLE_SECRET ?? '',
+    })
+    if (event.type !== 'test' && !processed.has(event.id)) {
+      processed.add(event.id)
+      console.log(event.type, event.market?.id, event.role.name)
+    }
+    res.sendStatus(204)
+  } catch (err) {
+    res.sendStatus(err instanceof ValidationError ? 400 : 500)
+  }
+})
+
+app.listen(3000)
+```
+
+`secret` is the role's `notifySecret`, the whole string with its `whsec_` prefix. It is shown once: by `lending.roles.create` with a `notifyUrl`, by the `update` that gives a role its first address, and by `rotateSecret`.
+
+The sample keeps the processed IDs in memory to stay short. Keep them in your database: a delivery can arrive more than once, and `event.id` is the same each time.
+
+Answer within 15 seconds. A `2xx` accepts the delivery, and a `5xx` is retried, up to 8 attempts in all. A `400` fails it for good, which is the right answer to a signature that does not match.
+
+`verifyWebhookSignature` takes the same input and answers `true` or `false` without parsing the body. `toleranceSeconds` changes the five-minute window.
+
+```typescript
+import { verifyWebhookSignature } from '@trusset/sdk'
+
+const genuine = await verifyWebhookSignature({ payload: rawBody, signature, timestamp, secret, toleranceSeconds: 120 })
+```
+
+## Act on an event
+
+`event.type` narrows the event, so the fields of `data` are typed.
+
+```typescript
+import type { LoanEventDelivery } from '@trusset/sdk'
+
+function describe(event: LoanEventDelivery): string {
+  if (event.type === 'test') return 'test delivery'
+  if (event.type === 'loan.created') return `loan ${event.data.loanId} opened for ${event.data.principal?.amountRaw}`
+  if (event.type === 'loan.approval_required') return `request ${event.data.requestRef} waits for ${event.data.missingRoles.length} roles`
+  if (event.type === 'loan.approved') return `request ${event.data.requestRef} approved by ${event.data.role.name}, ready: ${event.data.approved}`
+  return `${event.type} on loan ${event.data.loanId}`
+}
+```
+
+An amount in `data` is `{ amountRaw, decimals, symbol }`, with `amountRaw` in the smallest unit, or `null` when it is not known. [Data by type](/endpoints/lending/loan-events#data-by-type) lists the fields of each event.
+
+`loan.approval_required` is what a desk waits for: it names the request, the amount and the roles still missing. Approve with [`lending.approvals.approve`](/sdk/lending/approvals#markets-with-loan-rules).
+
+## Exports
+
+| Export | Use |
+|---|---|
+| `readLoanEvent` | Verifies a delivery and returns the typed event |
+| `verifyWebhookSignature` | Verifies a delivery and answers `true` or `false` |
+| `LoanEventDelivery` | A loan event or a test event |
+| `LoanEvent`, `LoanTestEvent`, `LoanEventEnvelope<T>` | The event types and their envelope |
+| `LoanEventType` | The seven event types |
+
+Both functions make no request, so they need no client and no API key.

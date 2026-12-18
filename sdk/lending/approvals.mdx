@@ -12,7 +12,7 @@ Trusset never signs. `setMode`, `approve`, `revoke` and `revokeAll` take the thr
 | Method | Signed by |
 |---|---|
 | `setMode` | The market admin (`DEFAULT_ADMIN_ROLE`) |
-| `approve`, `revoke` | The market admin, or a wallet that holds `LOAN_APPROVER_ROLE` |
+| `approve`, `revoke` | The market admin, or a wallet that holds `LOAN_APPROVER_ROLE`. On a [market with loan rules](#markets-with-loan-rules), a wallet that holds the role named in `role` |
 | `revokeAll` | The market admin (`DEFAULT_ADMIN_ROLE`) |
 | `request`, `decline`, `withdraw` | No signature |
 
@@ -147,7 +147,44 @@ await trusset.lending.approvals.withdraw(marketId, ref)
 
 The borrower side withdraws a request that is still `REQUESTED`.
 
+## Markets with loan rules
+
+<Note>
+  Available from `@trusset/sdk` 0.14.0.
+</Note>
+
+On a market that runs [loan rules](/sdk/lending/rules), the same methods work with these differences. `getMode` answers `mode.rules: true` there.
+
+```typescript
+const { request } = await trusset.lending.approvals.get(marketId, ref)
+console.log(request.requiredRoles, request.missingRoles, request.roleApprovals)
+
+const role = request.approvableRoles?.[0]?.ref
+if (role) {
+  const result = await trusset.lending.approvals.approve(marketId, ref, { role, validHours: 48 }, { signer: officer })
+  console.log(result.approved, result.request.missingRoles)
+}
+```
+
+- **A request is taken only when a rule requires an approval.** Otherwise `request` is refused with `LOAN_APPROVAL_NOT_REQUIRED`, `LOAN_ALREADY_APPROVED` or `LOAN_REFUSED_BY_RULE`.
+- **Approval is per role.** `approve` and `revoke` take `role`: `role:<id>`, or `std:MARKET_ADMIN`, `std:MARKET_ISSUER`, `std:MARKET_GUARDIAN` or `std:MARKET_LOAN_APPROVER`. Without it they are refused with `ROLE_REQUIRED`.
+- **The signer holds the role.** The market admin does not stand in for a role when approving, and can revoke any role's approval. The borrower's wallet is refused with `SELF_APPROVAL`, and a wallet that already approved for another role with `SAME_APPROVER`.
+- **The amount is fixed.** Leave `amount` out. Another amount than the requested one is refused with `AMOUNT_FIXED`.
+- **`result.approved`** is `true` once every required role approved. Only then is the request `APPROVED`.
+
+`approvableRoles` lists the missing roles a verified wallet of your instance holds. `roleApprovals` is on `get` only and carries the standing of each required role.
+
+```typescript
+await trusset.lending.approvals.revoke(marketId, ref, { role: creditDesk.ref }, { signer: officer })
+```
+
+`setMode` is refused with `LOAN_RULES_ACTIVE` on such a market: change the rules and apply them. `revokeAll` voids the approvals of every role and leaves the rules in place.
+
+The refusal codes of this page are exported as the type `LoanRuleApprovalErrorCode`.
+
 ## Open the loan
+
+On a market with loan rules, `lending.loans.open` and `lending.loans.borrowMore` are refused with `LOAN_REFUSED_BY_RULE` when a rule refuses the loan, for example above the loan limit. `details.limit` is the most the market lends per loan, in the smallest unit of the borrow asset. They are refused with `LOAN_APPROVAL_REQUIRED` while a required role has not approved, and `details.required` and `details.missing` name the roles. `LOAN_UNREADABLE` and `RULES_STATE_UNAVAILABLE` mean the rules could not be read.
 
 On an approve-only market, `lending.loans.open` and `lending.loans.borrowMore` are refused with `LOAN_APPROVAL_REQUIRED` while no approval covers the draw. The error's `details` carry `approvals`, `readable`, `approved`, `requested`, `loanId`, `marketId` and, when the approvals contract was built by the Trusset approvals factory, `request`. When an approval covers the draw, the prepared response carries `loanApproval` with the approved amount and `validUntil`. The request becomes `USED` when the confirm sees the approval consumed.
 

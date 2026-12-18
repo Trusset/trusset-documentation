@@ -1,0 +1,233 @@
+---
+title: 'Apply Rules'
+api: 'POST /lending-external-securities-v2/api/markets/{marketId}/rules/apply'
+description: 'Build the next transaction that puts the recorded loan rules on chain, and confirm it'
+---
+
+Brings the chain in line with the recorded [loan rules](/endpoints/lending/loan-rules). One call builds one unsigned transaction. A wallet signs and broadcasts it, and a second call with `txHashes` confirms it. Trusset never signs.
+
+Repeat until `remaining` is `0`:
+
+1. Call without `txHashes`. The answer carries `step`, `transaction` and `remaining`.
+2. Sign `transaction` with the wallet in `signer` and wait for it to be mined.
+3. Call again with `txHashes`. The answer carries `nextStep`.
+
+| `step` | Transaction | Who signs |
+|---|---|---|
+| `CREATE_RULES` | `createLoanRules(market)` on the rules factory. Once per market | Any verified wallet of your instance |
+| `SET_RULES` | `setRules` on the rules contract, with the full set of active `require` and `refuse` rules | The market admin, or a wallet holding `LOAN_RULES_ROLE` |
+| `SET_GATE` | `setLoanApprovals(rulesContract)` on the market | The market admin, or a wallet with the `setLoanApprovals` [function permission](/endpoints/lending/get-permissions) |
+| `CLEAR_GATE` | `setLoanApprovals` with the zero address, when no rule is left to enforce | The market admin, or a wallet with the `setLoanApprovals` function permission |
+| `EMPTY_RULES` | `setRules` with an empty set, built in place of `CLEAR_GATE` when your instance has a rule manager and no wallet that may set the gate | A wallet holding `LOAN_RULES_ROLE` |
+
+`SET_RULES` always comes before `SET_GATE`, so the market never points at an empty rules contract. An apply writes the full set. Rules on chain that no record matches are removed by it, and the build says so in `warnings`.
+
+<Warning>
+  Read `warnings` before anyone signs. `APPROVALS_VOIDED` means the approvals given so far become void. `APPROVE_ONLY_REPLACED` means the rules replace the approval of every loan, and `LOANS_WITHOUT_APPROVAL` adds that a loan matching no rule will then open without one.
+</Warning>
+
+The route is open on every plan.
+
+## Path Parameters
+
+<ParamField path="marketId" type="string" required>The market's record ID, as `id` on [List Markets](/endpoints/lending/list-markets), not its contract address. See [Market IDs](/endpoints/lending/list-markets#market-ids).</ParamField>
+
+## Body Parameters
+
+Send `signerAddress` or nothing to build. Send `txHashes` to confirm. Both together answer `400 VALIDATION_ERROR`.
+
+<ParamField body="signerAddress" type="string">
+  The wallet that will sign this step, as a 0x-prefixed 40-character hex address. It has to be a verified wallet of your instance that may sign the step. Without it, the build picks one.
+</ParamField>
+
+<ParamField body="txHashes" type="string[]">
+  1 to 3 hashes of mined apply transactions, each a 0x-prefixed 64-character hex string.
+</ParamField>
+
+## Response Fields
+
+### Build
+
+<ResponseField name="data" type="object">
+  <Expandable>
+    <ResponseField name="action" type="string">`SIGN_TRANSACTION`.</ResponseField>
+    <ResponseField name="step" type="string">The step this transaction is: `CREATE_RULES`, `SET_RULES`, `SET_GATE`, `CLEAR_GATE` or `EMPTY_RULES`.</ResponseField>
+    <ResponseField name="steps" type="string[]">Every step still open, this one first.</ResponseField>
+    <ResponseField name="remaining" type="number">Steps left after this one.</ResponseField>
+    <ResponseField name="transaction" type="object">`{ to, data }`, the unsigned call.</ResponseField>
+    <ResponseField name="functionName" type="string">`createLoanRules`, `setRules` or `setLoanApprovals`.</ResponseField>
+    <ResponseField name="signer" type="string">The wallet that signs: `signerAddress` when you sent one, otherwise the first wallet of your instance that may.</ResponseField>
+    <ResponseField name="requiredRole" type="string | null">`DEFAULT_ADMIN_ROLE` or `LOAN_RULES_ROLE`. `null` on `CREATE_RULES`.</ResponseField>
+    <ResponseField name="heldBy" type="string">`PERMISSION`, with `permission: "setLoanApprovals"`, when `signer` sets the gate through a function permission and not as market admin. Absent otherwise.</ResponseField>
+    <ResponseField name="rulesContract" type="string | null">The market's rules contract. `null` before `CREATE_RULES` is confirmed.</ResponseField>
+    <ResponseField name="rules" type="object[]">The full set the chain will enforce after this apply, each with `trigger`, `alsoOnIncrease`, `condition`, `action` and `requireRoles` as `{ ref, name, roleId }`. A condition reads `gte` here, because the chain stores a minimum amount: `gt 500` is written as `gte 501`.</ResponseField>
+    <ResponseField name="effects" type="object">`{ approvalsVoided, replacesApproveOnly, replacesOtherGate, everyLoanApproved, externalRemoved }`. The first four are booleans. `externalRemoved` counts the rules on chain that no record matches, which this apply removes.</ResponseField>
+    <ResponseField name="warnings" type="object[]">
+      `{ code, message }` entries: `APPROVALS_VOIDED`, `APPROVE_ONLY_REPLACED`, `LOANS_WITHOUT_APPROVAL`, `OTHER_GATE_REPLACED`, `EXTERNAL_RULES_REMOVED` with `count`, and `ROLE_WITHOUT_HOLDER` with `role` and `complete` when no known wallet holds a role the rules require.
+    </ResponseField>
+    <ResponseField name="gate" type="object">`{ kind, address }`: what the market names now. See [List Rules](/endpoints/lending/list-rules#response-fields).</ResponseField>
+    <ResponseField name="confirmWith" type="object">`{ endpoint, field }`: this endpoint, and `txHashes` as the body field that carries the hash.</ResponseField>
+    <ResponseField name="marketId" type="string">The market's record ID on your instance.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+### Confirm
+
+<ResponseField name="data" type="object">
+  <Expandable>
+    <ResponseField name="confirmed" type="object[]">
+      One entry per hash: `{ txHash, step, signer, blockNumber }`. An entry with `alreadyCreated: true` is a `CREATE_RULES` that reverted because the rules contract existed already. It counts as done, with `signer` and `blockNumber` `null`.
+    </ResponseField>
+    <ResponseField name="remaining" type="number">Steps still open. `0` when the chain enforces the recorded set.</ResponseField>
+    <ResponseField name="nextStep" type="string | null">The next step to build, or `null`.</ResponseField>
+    <ResponseField name="rules" type="object[]">The rules with their new `status`. The answer also carries `available`, `reason`, `gate`, `rulesContract`, `epoch`, `applyNeeded`, `pendingSteps` and `external`, as [List Rules](/endpoints/lending/list-rules#response-fields) returns them.</ResponseField>
+    <ResponseField name="marketId" type="string">The market's record ID on your instance.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+The confirm reads each receipt. The transaction has to be one of the three apply calls on this market's contracts, and its signer a verified wallet of your instance.
+
+<RequestExample>
+```bash cURL
+curl -X POST "https://api.trusset.org/lending-external-securities-v2/api/markets/{marketId}/rules/apply" \
+  -H "X-API-Key: trusset_your_key_here" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+```typescript TypeScript
+const url = `https://api.trusset.org/lending-external-securities-v2/api/markets/${marketId}/rules/apply`;
+const headers = { 'X-API-Key': 'trusset_your_key_here', 'Content-Type': 'application/json' };
+const post = async (body: object) => (await (await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) })).json()).data;
+
+let open = true;
+while (open) {
+  const step = await post({ signerAddress: await adminWallet.getAddress() });
+  const tx = await adminWallet.sendTransaction(step.transaction);
+  await tx.wait();
+  const confirmed = await post({ txHashes: [tx.hash] });
+  open = confirmed.remaining > 0;
+}
+```
+</RequestExample>
+
+<ResponseExample>
+```json Build Response
+{
+  "success": true,
+  "data": {
+    "action": "SIGN_TRANSACTION",
+    "step": "SET_RULES",
+    "steps": ["SET_RULES", "SET_GATE"],
+    "remaining": 1,
+    "transaction": {
+      "to": "0x7c1e3a5f2b9d4e6a8c0f1b3d5e7a9c2b4d6f8e1a",
+      "data": "0x..."
+    },
+    "functionName": "setRules",
+    "signer": "0x4e91a7c05d3b62f18a0c94e7db2358f1c60a4e93",
+    "requiredRole": "DEFAULT_ADMIN_ROLE",
+    "rulesContract": "0x7c1e3a5f2b9d4e6a8c0f1b3d5e7a9c2b4d6f8e1a",
+    "rules": [
+      {
+        "trigger": "loan.created",
+        "alsoOnIncrease": true,
+        "condition": { "field": "amount", "op": "gte", "value": "500000000001" },
+        "action": "refuse",
+        "requireRoles": []
+      },
+      {
+        "trigger": "loan.created",
+        "alsoOnIncrease": true,
+        "condition": { "field": "amount", "op": "gte", "value": "100000000000" },
+        "action": "require",
+        "requireRoles": [
+          { "ref": "role:cmb1x2y3z0001abcd1234efgh", "name": "Credit desk", "roleId": "0x455ea0d71db7e2b22bf9058815c5cf7845d9e3c00bdf08fee23935f36c52b1c9" }
+        ]
+      }
+    ],
+    "effects": {
+      "approvalsVoided": false,
+      "replacesApproveOnly": false,
+      "replacesOtherGate": false,
+      "everyLoanApproved": false,
+      "externalRemoved": 0
+    },
+    "warnings": [],
+    "gate": { "kind": "none", "address": null },
+    "confirmWith": {
+      "endpoint": "POST /lending-external-securities-v2/api/markets/cm4x9k2p70001lending0001/rules/apply",
+      "field": "txHashes"
+    },
+    "marketId": "cm4x9k2p70001lending0001"
+  }
+}
+```
+```json Confirmed Response
+{
+  "success": true,
+  "data": {
+    "confirmed": [
+      {
+        "txHash": "0x9f2c41d8b7e05a3164c2870fbd935e1a4c7802db6135ea9048f7c21b5d3ea41b",
+        "step": "SET_RULES",
+        "signer": "0x4e91a7c05d3b62f18a0c94e7db2358f1c60a4e93",
+        "blockNumber": 7812345
+      }
+    ],
+    "remaining": 1,
+    "nextStep": "SET_GATE",
+    "available": true,
+    "reason": null,
+    "gate": { "kind": "none", "address": null },
+    "rulesContract": "0x7c1e3a5f2b9d4e6a8c0f1b3d5e7a9c2b4d6f8e1a",
+    "epoch": "1",
+    "applyNeeded": true,
+    "pendingSteps": ["SET_GATE"],
+    "rules": [],
+    "external": [],
+    "marketId": "cm4x9k2p70001lending0001"
+  }
+}
+```
+```json Error - Not Available
+{
+  "success": false,
+  "data": null,
+  "error": {
+    "code": "RULES_NOT_AVAILABLE",
+    "message": "Enforced rules are not available on this network yet."
+  }
+}
+```
+</ResponseExample>
+
+The examples shorten the calldata, and the confirmed response leaves out the entries of `rules`.
+
+## Error Codes
+
+| Code | HTTP | Cause |
+|---|---|---|
+| `VALIDATION_ERROR` | `400` | `signerAddress` or a hash is malformed, `txHashes` is empty or has more than 3 entries, both were sent, or the body carries another field |
+| `TX_REVERTED` | `400` | A confirmed transaction reverted |
+| `TX_WRONG_TARGET` | `400` | A confirmed transaction did not call the market, its rules contract or the rules factory |
+| `TX_WRONG_FUNCTION` | `400` | A confirmed transaction called another function |
+| `TX_NOT_VERIFIED` | `400` | The transaction sets another contract on the market, or creates the rules contract of another market |
+| `MISSING_MARKET_ID` | `400` | `marketId` is longer than 100 characters |
+| `NO_MARKET_ADDRESS` | `400` | The market has no on-chain address yet |
+| `AUTH_REQUIRED` | `401` | The request carries no instance |
+| `NOT_RULE_MANAGER` | `403` | No verified wallet of your instance is the market admin or holds `LOAN_RULES_ROLE` |
+| `NOT_MARKET_ADMIN` | `403` | No verified wallet of your instance may set the approvals contract of this market |
+| `SIGNER_NOT_AUTHORIZED` | `403` | `signerAddress` may not sign this step. `details.candidates` lists the wallets that may |
+| `APPLY_NOT_INSTANCE_BOUND` | `403` | A confirmed transaction was signed by a wallet that is not verified for your instance. `details.txHash` names it |
+| `MARKET_NOT_FOUND` | `404` | No market with this ID belongs to your instance |
+| `TX_NOT_FOUND` | `404` | A confirmed transaction is not found or not mined yet |
+| `RULES_NOT_AVAILABLE` | `409` | The network carries no rules factory, so rules cannot be enforced on it |
+| `MARKET_PENDING_CURATOR` | `409` | The market has no lender of record yet, so nobody can set its rules |
+| `MARKET_UPGRADE_REQUIRED` | `409` | The market needs an [upgrade](/endpoints/lending/upgrade-market) before it can enforce rules |
+| `RULE_ROLE_MISSING` | `409` | An active rule names a role that no longer exists. `details.ruleId` and `details.refs` name them. Change or delete that rule |
+| `RULES_CURRENT` | `409` | The chain already enforces the recorded rules. Nothing to sign |
+| `APPLY_WOULD_REVERT` | `409` | The chain would refuse the step as it stands. `details.step` names it. Read the rules again and retry |
+| `RATE_LIMIT_EXCEEDED` | `429` | More than 10 writes in the minute |
+| `RULES_APPLY_FAILED` | `500` | Unexpected failure. Retry, or contact support with the request ID |
+| `CHAIN_UNAVAILABLE` | `503` | The network could not be reached. Retry shortly |
+| `RULES_STATE_UNAVAILABLE` | `503` | The rules of this market could not be read just now. Retry shortly |

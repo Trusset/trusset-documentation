@@ -8,6 +8,8 @@ Builds the `approve` transaction on the market's approvals contract, and confirm
 
 One approval admits one draw of at most the approved amount until `validUntil`. The draw consumes it.
 
+On a market with [loan rules](/endpoints/lending/loan-approvals#markets-with-loan-rules), the transaction is `approve` on the market's rules contract, for one role. A wallet that holds that role signs it. See [Approving for a role](#approving-for-a-role).
+
 ## Who can call
 
 The lender of record.
@@ -25,7 +27,11 @@ The lender of record.
 ## Body Parameters
 
 <ParamField body="amount" type="string | number">
-  The amount to approve. Defaults to the requested amount and may only be lower.
+  The amount to approve. Defaults to the requested amount and may only be lower. On a market with loan rules the amount is fixed: leave it out or send the requested amount.
+</ParamField>
+
+<ParamField body="role" type="string">
+  Required on a market with loan rules, refused elsewhere: the role this approval is for, as `role:<id>` or `std:MARKET_ADMIN`, `std:MARKET_ISSUER`, `std:MARKET_GUARDIAN` or `std:MARKET_LOAN_APPROVER`.
 </ParamField>
 
 <ParamField body="validHours" type="number" default="72">
@@ -48,6 +54,18 @@ A lapsed approval, one past its `validUntil`, can be replaced directly.
 
 When the request reads `APPROVED` but its approval is no longer on chain, it was used or revoked. The build answers `409 APPROVAL_NOT_ON_CHAIN`, and a further loan needs a new request.
 
+## Approving for a role
+
+On a market with loan rules, each required role approves with its own call and its own transaction.
+
+- The signer is a verified wallet of your instance that holds the role on the market. Holding `DEFAULT_ADMIN_ROLE` is not enough, unless the role is `std:MARKET_ADMIN`.
+- The borrower's own wallet cannot approve (`403 SELF_APPROVAL`), and one wallet cannot approve for two roles of the same loan (`409 SAME_APPROVER`).
+- A role no matching rule requires is refused with `409 ROLE_NOT_REQUIRED`, and a role that already approved with `409 APPROVAL_IN_FORCE`.
+- The build answers `requiredRole` as the role reference, `role: { ref, name, roleId }`, and `approval.role`.
+- The confirm answers `role` and `approved`. `approved` is `true` once every required role approved. Only then is the request `APPROVED`.
+
+Each confirmed approval sends `loan.approved` to the required roles and the approving role, where they have an HTTPS address. An approval that was revoked, used, voided or expired before the confirm sends nothing.
+
 ## Confirming
 
 An approval is recorded only on the request it was signed for. The confirm answers `400 TX_NOT_VERIFIED` when the transaction is older than the approval already recorded on the request, or was signed before the request existed.
@@ -62,7 +80,9 @@ A mined approval can still be confirmed on a request that was withdrawn, decline
     <ResponseField name="transaction" type="object">`{ to, data }`, the unsigned `approve` call. Returned when `txHash` is omitted.</ResponseField>
     <ResponseField name="functionName" type="string">`approve`. Returned when `txHash` is omitted.</ResponseField>
     <ResponseField name="signer" type="string">The wallet that signs. When confirming, the wallet that sent the transaction.</ResponseField>
-    <ResponseField name="requiredRole" type="string">`LOAN_APPROVER_ROLE`. Returned when `txHash` is omitted.</ResponseField>
+    <ResponseField name="requiredRole" type="string">`LOAN_APPROVER_ROLE`, or the role reference on a market with loan rules. Returned when `txHash` is omitted.</ResponseField>
+    <ResponseField name="role" type="object">On a market with loan rules: `{ ref, name, roleId }` of the role the approval is for.</ResponseField>
+    <ResponseField name="approved" type="boolean">On a market with loan rules, when confirming: whether every required role has approved now.</ResponseField>
     <ResponseField name="approval" type="object">What the transaction approves: `{ borrowerWallet, loanId, amount, amountRaw, symbol, validUntil }`. Returned when `txHash` is omitted.</ResponseField>
     <ResponseField name="request" type="object">The loan request. See [Get Loan Request](/endpoints/lending/get-loan-request#response-fields) for every field.</ResponseField>
     <ResponseField name="confirmWith" type="object">`{ endpoint, field }`: the call that confirms this transaction, and `txHash` as the body field that carries the hash. Returned when `txHash` is omitted.</ResponseField>
@@ -180,6 +200,10 @@ A mined approval can still be confirmed on a request that was withdrawn, decline
 
 | Code | HTTP | Cause |
 |---|---|---|
+| `ROLE_REQUIRED` | `400` | The market runs loan rules and the body names no `role` |
+| `ROLE_NOT_APPLICABLE` | `400` | `role` was sent on a market that approves without roles. Leave it out |
+| `INVALID_ROLE_REF` | `400` | `role` is not a role reference |
+| `AMOUNT_FIXED` | `400` | On a market with loan rules, `amount` differs from the requested amount. `details.requested` names it |
 | `AMOUNT_ABOVE_REQUEST` | `400` | `amount` is above the requested amount. Approve that amount or less |
 | `BELOW_MIN_BORROW` | `400` | The approval of a new loan is below the market's minimum borrow amount, so it could never be drawn. `details.minBorrowAmount` names it |
 | `INVALID_AMOUNT` | `400` | `amount` is zero |
@@ -190,7 +214,14 @@ A mined approval can still be confirmed on a request that was withdrawn, decline
 | `LOAN_APPROVAL_BANK_ONLY` | `403` | Only the lender of record approves |
 | `SIGNER_NOT_AUTHORIZED` | `403` | `signerAddress` is not a verified wallet of your instance that holds `DEFAULT_ADMIN_ROLE` or `LOAN_APPROVER_ROLE` on the market |
 | `APPROVAL_NOT_INSTANCE_BOUND` | `403` | The approval was signed by a wallet that is not verified for your instance |
+| `NOT_ROLE_HOLDER` | `403` | No verified wallet of your instance holds the named role on the market. `details.role` names it |
+| `SELF_APPROVAL` | `403` | The signing wallet is the borrower. A borrower cannot approve their own loan |
 | `TX_NOT_FOUND` | `404` | The transaction is not found or not mined yet |
+| `ROLE_NOT_FOUND` | `404` | `role` names no role of your instance |
+| `ROLE_NOT_REQUIRED` | `409` | No rule asks this role to approve this loan. `details.required` lists the roles that are asked |
+| `SAME_APPROVER` | `409` | The signing wallet already approved for another role of this loan. Each role needs its own approver |
+| `LOAN_REFUSED_BY_RULE` | `409` | A rule of the market refuses this loan, so no approval opens it |
+| `LOAN_UNREADABLE` | `409` | The rules could not read this loan, so nothing was built |
 | `APPROVAL_IN_FORCE` | `409` | A usable approval is on chain for this borrower and loan. `details.approved` carries `{ amount, amountRaw, validUntil }`, and `details.heldBy` names the request it is recorded on, or `null`. When it names this request, the approval is already recorded and there is nothing to sign. Otherwise revoke it first, or wait until the borrower draws it, then approve again |
 | `APPROVAL_NOT_ON_CHAIN` | `409` | On the build call, the request reads `APPROVED` but its approval was used or revoked: a further loan needs a new request. On the confirm call, the approval of a withdrawn, declined or closed request is no longer in force on chain |
 | `LOAN_REQUEST_STATE` | `409` | The build call takes a `REQUESTED`, `APPROVED` or `EXPIRED` request only. On the confirm call, the request is `USED` or `REVOKED` and takes no approval, or it changed in the meantime |

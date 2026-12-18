@@ -23,6 +23,17 @@ What the build checks before it returns anything:
 
 A permission the wallet already holds, or a revoke of one it does not hold, is not built: it is listed in `unchanged`.
 
+## Assign or remove a role
+
+Send `role` and `roleAction` in place of `grant` and `revoke` to give a wallet a custom [role](/endpoints/lending/roles), or take it away. A role and single permissions do not go into one request: that answers `400 ROLE_WITH_PERMISSIONS`.
+
+- **`assign`** builds `grantRole(roleId, account)` on the market first, then one grant for each function of the role the wallet does not hold yet.
+- **`remove`** builds the revokes first and the role's own `revokeRole` last. A function that another role of the wallet still covers is not revoked. It is listed in `kept` with the roles that cover it.
+
+`role` is `role:<id>`, or `template:<key>` for one of the [role templates](/endpoints/lending/roles#templates). A template stands for the role of your instance that carries its name and functions. If there is none yet, an `assign` build creates it and answers `role.created: true`, and a `remove` answers `404 ROLE_NOT_FOUND`. The plan carries the `role:<id>` reference, and `confirmWith.body` carries it too, so always confirm with that body.
+
+The role's own step has `role`, `roleId` and `roleName` in place of `permission`, `permissionId` and `functionSignature`. The market admin signs it.
+
 ## Path Parameters
 
 <ParamField path="marketId" type="string" required>The market's record ID, as `id` on [List Markets](/endpoints/lending/list-markets), not its contract address. At most 100 characters.</ParamField>
@@ -39,6 +50,14 @@ A permission the wallet already holds, or a revoke of one it does not hold, is n
 
 <ParamField body="revoke" type="string[]">
   Permission keys to revoke. At most 32 entries. Defaults to none. `grant` and `revoke` together must name at least one key, and at most 32.
+</ParamField>
+
+<ParamField body="role" type="string">
+  A custom role as `role:<id>`, or a template as `template:<key>`. At most 80 characters. Needs `roleAction`, and excludes `grant` and `revoke`.
+</ParamField>
+
+<ParamField body="roleAction" type="string">
+  `assign` or `remove`. When confirming, send both fields back as `confirmWith.body` carries them.
 </ParamField>
 
 <ParamField body="signerAddress" type="string">
@@ -78,6 +97,8 @@ A permission the wallet already holds, or a revoke of one it does not hold, is n
       </Expandable>
     </ResponseField>
     <ResponseField name="unchanged" type="object[]">`{ key, action }` for each requested change the wallet is already in.</ResponseField>
+    <ResponseField name="role" type="object">Only on a role change: `{ id, ref, name, roleId, functionKeys, action, held, created }`. `held` says whether the wallet holds the role now, and `created` whether this build created it from a template.</ResponseField>
+    <ResponseField name="kept" type="object[]">Only on a role change: `{ key, coveredBy }` for each function a removal leaves in place, with the references of the roles that cover it.</ResponseField>
     <ResponseField name="warnings" type="object[]">
       `{ code, message }`, with `permissions` or `permission` where it applies. `CRITICAL_PERMISSION` names each critical grant and what it reaches. `EXTENSION_FOUR_EYES` means the wallet would both propose and confirm term extensions, so no second person reviews one. `ROLE_ALREADY_COVERS` means the wallet already holds the base role that calls the function.
     </ResponseField>
@@ -85,7 +106,7 @@ A permission the wallet already holds, or a revoke of one it does not hold, is n
     <ResponseField name="requiredSigners" type="object">
       One entry per contract a step touches: `{ authority, contractAddress, signerHolds, walletsOfThisInstance, readable }`. `authority` is `market DEFAULT_ADMIN_ROLE` or `router DEFAULT_ADMIN_ROLE`. `signerHolds` answers for `signerAddress`, and is `null` without it or when the admin check could not be read. `walletsOfThisInstance` lists the verified wallets of your instance that can sign.
     </ResponseField>
-    <ResponseField name="confirm" type="object">`{ field: "txHashes", body: { account, grant, revoke } }`. The lists hold only the keys that change.</ResponseField>
+    <ResponseField name="confirm" type="object">`{ field: "txHashes", body: { account, grant, revoke } }`. The lists hold only the keys that change. When the plan grants or revokes the role itself, the body also carries `role` and `roleAction`.</ResponseField>
     <ResponseField name="confirmWith" type="object">`{ endpoint, field, body }`: this endpoint, `txHashes`, and the body to send back with the hashes.</ResponseField>
   </Expandable>
 </ResponseField>
@@ -101,6 +122,7 @@ A permission the wallet already holds, or a revoke of one it does not hold, is n
     </ResponseField>
     <ResponseField name="missing" type="object[]">`{ action, key }` for each requested change no receipt carries.</ResponseField>
     <ResponseField name="audited" type="string[]">The permissions newly written to the audit log by this call. A change confirmed twice is logged once.</ResponseField>
+    <ResponseField name="role" type="object">Only when the body carries `role`: `{ id, ref, name, roleId, functionKeys, action, verified, contractAddress, txHash, authorizedBy, audited }`. `verified` is `true` when a receipt carries the grant or revoke of the role itself. `confirmed` is `true` only when it is.</ResponseField>
   </Expandable>
 </ResponseField>
 
@@ -244,6 +266,74 @@ if (data.requiresUserAction) {
   }
 }
 ```
+```json Assign Role
+{
+  "success": true,
+  "data": {
+    "requiresUserAction": true,
+    "action": "SIGN_TRANSACTIONS",
+    "account": "0x5C3B19A4E7D20F86B1c94a3E7d02f5b8C61E9a47",
+    "role": {
+      "id": "cmb1x2y3z0001abcd1234efgh",
+      "ref": "role:cmb1x2y3z0001abcd1234efgh",
+      "name": "Credit desk",
+      "roleId": "0x455ea0d71db7e2b22bf9058815c5cf7845d9e3c00bdf08fee23935f36c52b1c9",
+      "functionKeys": [],
+      "action": "assign",
+      "held": false,
+      "created": false
+    },
+    "steps": [
+      {
+        "to": "0x70a0e25c7b768b87e658348b3b577678a173e038",
+        "data": "0x2f2ff15d455ea0d71db7e2b22bf9058815c5cf7845d9e3c00bdf08fee23935f36c52b1c90000000000000000000000005c3b19a4e7d20f86b1c94a3e7d02f5b8c61e9a47",
+        "value": "0",
+        "functionName": "grantRole",
+        "contract": "market",
+        "role": "role:cmb1x2y3z0001abcd1234efgh",
+        "roleId": "0x455ea0d71db7e2b22bf9058815c5cf7845d9e3c00bdf08fee23935f36c52b1c9",
+        "roleName": "Credit desk",
+        "action": "grant",
+        "description": "Grant the role Credit desk to 0x5C3B19A4E7D20F86B1c94a3E7d02f5b8C61E9a47 on the market (requires its DEFAULT_ADMIN_ROLE)"
+      }
+    ],
+    "unchanged": [],
+    "kept": [],
+    "warnings": [],
+    "after": [],
+    "requiredSigners": {
+      "market": {
+        "authority": "market DEFAULT_ADMIN_ROLE",
+        "contractAddress": "0x70A0E25c7b768B87e658348B3b577678A173E038",
+        "signerHolds": null,
+        "walletsOfThisInstance": ["0x4E91A7C05D3b62F18A0c94E7DB2358f1C60a4e93"],
+        "readable": true
+      }
+    },
+    "confirm": {
+      "field": "txHashes",
+      "body": {
+        "account": "0x5C3B19A4E7D20F86B1c94a3E7d02f5b8C61E9a47",
+        "grant": [],
+        "revoke": [],
+        "role": "role:cmb1x2y3z0001abcd1234efgh",
+        "roleAction": "assign"
+      }
+    },
+    "confirmWith": {
+      "endpoint": "POST /lending-external-securities-v2/api/markets/cm4x9k2p70001lending0001/permissions",
+      "field": "txHashes",
+      "body": {
+        "account": "0x5C3B19A4E7D20F86B1c94a3E7d02f5b8C61E9a47",
+        "grant": [],
+        "revoke": [],
+        "role": "role:cmb1x2y3z0001abcd1234efgh",
+        "roleAction": "assign"
+      }
+    }
+  }
+}
+```
 ```json Error - Liquidator
 {
   "success": false,
@@ -263,6 +353,10 @@ if (data.requiresUserAction) {
 | `VALIDATION_ERROR` | `400` | `account` is missing or malformed, or `signerAddress` is malformed. Or a list has more than 32 entries, an empty entry or one longer than 64 characters. Or `txHashes` is empty or has more than 32 entries, or a hash is malformed |
 | `INVALID_ADDRESS` | `400` | `account` is the zero address, or mixed case with an invalid checksum |
 | `UNKNOWN_PERMISSION` | `400` | A key is not a delegable function on this market. `details` carries `field` and `key` |
+| `ROLE_WITH_PERMISSIONS` | `400` | The body names a role and also `grant` or `revoke` keys. Send them in separate requests |
+| `INVALID_ROLE_ACTION` | `400` | `role` was sent and `roleAction` is not `assign` or `remove` |
+| `INVALID_ROLE_REF` | `400` | `role` is neither `role:<id>` nor `template:<key>` |
+| `UNKNOWN_TEMPLATE` | `400` | `role` names a template that does not exist |
 | `NO_CHANGES` | `400` | Neither `grant` nor `revoke` names a key |
 | `TOO_MANY_CHANGES` | `400` | `grant` and `revoke` together name more than 32 keys |
 | `CONFLICTING_CHANGES` | `400` | A key is in both `grant` and `revoke` |
@@ -271,12 +365,16 @@ if (data.requiresUserAction) {
 | `MISSING_MARKET_ID` | `400` | `marketId` is longer than 100 characters |
 | `MARKET_NOT_FOUND` | `404` | No market with this ID on your instance |
 | `TX_NOT_FOUND` | `404` | A confirmed transaction is not found or not mined yet. `details.txHash` names it |
+| `ROLE_NOT_FOUND` | `404` | `role` names no role of your instance. `details.refs` carries the reference |
 | `MARKET_PENDING_CURATOR` | `409` | The market has no lender of record yet, so nobody holds the admin role. Skipped when confirming |
 | `NO_ROUTER` | `409` | A router permission was requested and no liquidation router is on record. `details.contracts` names it |
 | `UPGRADE_REQUIRED` | `409` | A grant on a contract whose implementation does not honour function permissions. `details.contract` names it. Revokes still work |
 | `LIQUIDATOR_CONFIGURATION_REFUSED` | `409` | A market permission grant was requested for a wallet that holds `LIQUIDATOR_ROLE`. `details.refused` lists the keys |
 | `SIGNER_NOT_ADMIN` | `409` | `signerAddress` is read as not holding `DEFAULT_ADMIN_ROLE` on a contract a step touches. `details` carries `contracts` and `requiredSigners` |
+| `TEMPLATE_NAME_TAKEN` | `409` | A role with the template's name and other functions exists. `details.role` names it. Assign that role or rename it |
+| `ROLE_LIMIT` | `409` | Assigning a template would create a 51st role on your instance |
 | `RATE_LIMIT_EXCEEDED` | `429` | More than 10 writes in the minute |
 | `GENERATION_UNREADABLE` | `503` | Whether a contract a grant targets honours function permissions could not be read. `details.contract` names it. Revokes are not affected. Retry shortly |
 | `ROLES_UNREADABLE` | `503` | The wallet's current roles and permissions could not be read. Retry shortly |
+| `ROLES_UNAVAILABLE` | `503` | Roles are not available just now. Retry shortly |
 | `MARKET_STATE_UNAVAILABLE` | `503` | The market could not be read to find its liquidation router, and none is recorded. Retry shortly |

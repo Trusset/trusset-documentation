@@ -1,0 +1,108 @@
+---
+title: "Roles"
+description: "Custom roles of an instance: their functions, their HTTPS address and its signing secret"
+---
+
+<Note>
+  Available from `@trusset/sdk` 0.14.0.
+</Note>
+
+`lending.roles` keeps the custom [roles](/endpoints/lending/roles) of your instance. A role is a name, a fixed set of function permissions and, if you want one, an HTTPS address that receives [loan events](/sdk/lending/loan-events).
+
+Nothing on this page signs. A role reaches a wallet through [`lending.permissions`](/sdk/lending/permissions), and it approves loans once a rule of [`lending.rules`](/sdk/lending/rules) requires it.
+
+Every method except `list` and `create` takes the role's `id`, not its `ref`.
+
+## Create a role
+
+```typescript
+const role = await trusset.lending.roles.create({
+  name: 'Credit desk',
+  notifyUrl: 'https://bank.example/hooks/credit-desk',
+})
+
+console.log(role.id, role.ref, role.roleId)
+storeSecret(role.id, role.notifySecret)
+```
+
+`name` takes 1 to 40 characters and is unique in the instance. `functionKeys` takes up to 32 keys of the delegable functions and defaults to none. The functions are fixed here: `update` refuses `functionKeys` before any request, so create a new role to change them.
+
+`notifySecret` is in the answer only when the role was created with a `notifyUrl`. It is not readable afterwards. Setting a `notifyUrl`, `rotateSecret` and `sendTest` need the Scale plan. Everything else on roles works on every plan.
+
+An instance keeps at most 50 roles. A 51st is refused with `ROLE_LIMIT`, and a name already in use with `DUPLICATE_NAME`.
+
+## Read roles
+
+```typescript
+const { roles, limit } = await trusset.lending.roles.list()
+
+const creditDesk = await trusset.lending.roles.get(roleId)
+console.log(creditDesk.functionKeys, creditDesk.notifyUrl, creditDesk.signed)
+```
+
+The API has no route for one role. `get` reads the list and picks the role, and throws a `TrussetError` with code `ROLE_NOT_FOUND` when the list does not hold it.
+
+Which wallets hold a role on a market is on `lending.permissions.get`.
+
+## Rename a role or move its address
+
+```typescript
+await trusset.lending.roles.update(roleId, { name: 'Credit committee' })
+
+const moved = await trusset.lending.roles.update(roleId, { notifyUrl: 'https://bank.example/hooks/credit' })
+if (moved.notifySecret) storeSecret(moved.id, moved.notifySecret)
+
+await trusset.lending.roles.update(roleId, { notifyUrl: null })
+```
+
+A role's first address issues a secret, returned once as `notifySecret`. Changing the address keeps the secret. `notifyUrl: null` removes the address and the secret. An empty change is refused before any request.
+
+## Rotate the secret
+
+```typescript
+const { notifySecret, rotatedAt } = await trusset.lending.roles.rotateSecret(roleId)
+```
+
+The previous secret stops at once. Every attempt sent afterwards is signed with the new one, retries included.
+
+## Test the address and read deliveries
+
+```typescript
+const { deliveryId } = await trusset.lending.roles.sendTest(roleId)
+
+const page = await trusset.lending.roles.deliveries(roleId, { limit: 20 })
+const sent = page.deliveries.find(delivery => delivery.id === deliveryId)
+
+console.log(sent?.status, sent?.statusCode, sent?.attempts, sent?.errorClass)
+```
+
+`sendTest` queues one signed `test` event. `deliveries` pages with `limit` (1 to 200, default 50) and `offset`, newest first, and carries `total` and `hasMore`. A delivery is `PENDING`, `RETRYING`, `DELIVERED` or `FAILED`.
+
+## Delete a role
+
+```typescript
+import { TrussetError } from '@trusset/sdk'
+
+try {
+  await trusset.lending.roles.remove(roleId)
+} catch (err) {
+  if (err instanceof TrussetError && err.code === 'ROLE_IN_USE') console.log(err.details)
+  else throw err
+}
+```
+
+A role a rule still names is refused with `ROLE_IN_USE`, and `details.references` lists each rule with its market. Deleting sends no transaction: take the role from each wallet with `lending.permissions.change` first.
+
+The refusal codes of the role routes are exported as the type `LendingRoleErrorCode`.
+
+## Methods and endpoints
+
+| Method | Endpoint |
+|---|---|
+| `roles.list`, `roles.get` | [List Roles](/endpoints/lending/list-roles) |
+| `roles.create` | [Create Role](/endpoints/lending/create-role) |
+| `roles.update` | [Update Role](/endpoints/lending/update-role) |
+| `roles.rotateSecret` | [Rotate Role Secret](/endpoints/lending/rotate-role-secret) |
+| `roles.sendTest` | [Test Role Endpoint](/endpoints/lending/test-role-endpoint) |
+| `roles.deliveries` | [List Role Deliveries](/endpoints/lending/list-role-deliveries) |
+| `roles.remove` | [Delete Role](/endpoints/lending/delete-role) |

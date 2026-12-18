@@ -1,0 +1,155 @@
+---
+title: 'Loan Events'
+description: 'The seven signed events Trusset sends to the HTTPS address of a role, how to verify them and how they are retried'
+---
+
+A custom [role](/endpoints/lending/roles) with an HTTPS address is told about the loans of a market. Trusset sends each event as a signed `POST` with a JSON body. The address is always `https`, and every delivery is signed.
+
+Events are sent to the address, never to a wallet. They do not block anything: what a market enforces is in [Loan Rules](/endpoints/lending/loan-rules).
+
+## Event types
+
+| `type` | When | Sent to |
+|---|---|---|
+| `loan.created` | A loan was opened | The roles a matching rule notifies |
+| `loan.increased` | An open loan drew more | The roles a matching rule notifies |
+| `loan.repaid` | A repayment was made | The roles a matching rule notifies |
+| `loan.closed` | A loan was closed | The roles a matching rule notifies |
+| `loan.liquidated` | A loan was liquidated | The roles a matching rule notifies |
+| `loan.approval_required` | A loan request was created on a market with loan rules | Every custom role the loan needs an approval from |
+| `loan.approved` | A role approved a loan request, and the approval still stands when it is confirmed | The custom roles the loan needs, and the role that approved |
+
+[Test Role Endpoint](/endpoints/lending/test-role-endpoint) sends an eighth type, `test`.
+
+For the five loan events, a rule matches when it is active, its trigger is the event and its condition holds on the event's amount. Both `notify` rules and `require` rules count, through their `notifyRoles`. A rule hears only what happened from its creation on.
+
+| Event | Amount the condition is read on |
+|---|---|
+| `loan.created` | The principal |
+| `loan.increased` | The principal after the draw. A `loan.created` rule with `alsoOnIncrease` hears this event too |
+| `loan.repaid` | Principal repaid plus interest paid |
+| `loan.liquidated` | The debt at seizure |
+| `loan.closed` | None. A rule with a condition never matches |
+
+A role receives one delivery per event, however many rules name it. Trusset sends a loan event when it records the transaction, from your confirm call or from the chain. An event that is already 30 days old by then is not sent.
+
+## Envelope
+
+Every body has the same outer shape.
+
+```json
+{
+  "id": "evt_8847eb5ccd36902d5715f844d58f1dc4",
+  "type": "loan.created",
+  "version": 1,
+  "createdAt": "2026-12-18T10:15:04.000Z",
+  "instanceId": "inst_abc123",
+  "market": { "id": "cm4x9k2p70001lending0001", "address": "0x70a0e25c7b768b87e658348b3b577678a173e038" },
+  "rule": { "id": "cmb2r7k1v0004rule5678mnop" },
+  "role": { "id": "cmb1x2y3z0001abcd1234efgh", "name": "Credit desk" },
+  "data": {
+    "loanId": "42",
+    "borrower": "0x5c3b19a4e7d20f86b1c94a3e7d02f5b8c61e9a47",
+    "txHash": "0x9f2c41d8b7e05a3164c2870fbd935e1a4c7802db6135ea9048f7c21b5d3ea41b",
+    "logIndex": 3,
+    "occurredAt": "2026-12-18T10:15:00.000Z",
+    "payee": "0x5c3b19a4e7d20f86b1c94a3e7d02f5b8c61e9a47",
+    "principal": { "amountRaw": "250000000000", "decimals": 6, "symbol": "EURC" },
+    "collateral": { "amountRaw": "4000000000000000000000", "decimals": 18, "symbol": "BOND27" }
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `id` | The event for this role: `evt_` followed by 32 hex characters. A `test` event carries a UUID. The same on every retry, and equal to the `x-trusset-delivery-id` header |
+| `type` | One of the seven types, or `test` |
+| `version` | `1`. Refuse a version you do not know |
+| `createdAt` | When Trusset built the event |
+| `instanceId` | Your instance |
+| `market` | `{ id, address }`: the market's record ID on your instance and its contract. `null` on `test` |
+| `rule` | `{ id }` of the oldest rule that matched. `null` on `loan.approval_required`, `loan.approved` and `test` |
+| `role` | `{ id, name }` of the role this delivery is for |
+| `data` | The event's own fields, below |
+
+An amount is `{ amountRaw, decimals, symbol }`, with `amountRaw` as a string of digits in the smallest unit, or `null` when it is not known. Addresses and hashes are lowercase.
+
+## Data by type
+
+The five loan events carry `loanId`, `borrower`, `txHash`, `logIndex` and `occurredAt`. `logIndex` is `null` on `loan.liquidated`.
+
+| `type` | Further fields in `data` |
+|---|---|
+| `loan.created` | `payee`, `principal`, `collateral` |
+| `loan.increased` | `payee`, `amount` (the draw), `principal` (after the draw) |
+| `loan.repaid` | `amount`, `principalRepaid`, `interestPaid` |
+| `loan.closed` | `collateralReturned` |
+| `loan.liquidated` | `liquidationId`, `collateralSeized`, `debt`, `realization` (`ATOMIC`, `ROUTER`, `VENUE` or `null`) |
+| `loan.approval_required` | `requestRef`, `kind` (`OPEN` or `BORROW_MORE`), `loanId`, `borrower`, `amount`, `requiredRoles`, `missingRoles` |
+| `loan.approved` | `requestRef`, `kind`, `loanId`, `borrower`, `amount`, `role`, `approver`, `validUntil`, `approved`, `txHash`, `logIndex`, `occurredAt` |
+| `test` | `test: true` |
+
+On the two approval events a role is `{ ref, name, roleId }`. `approved` on `loan.approved` is `true` once every required role has approved, so the loan can be drawn.
+
+## Headers
+
+| Header | Value |
+|---|---|
+| `content-type` | `application/json` |
+| `user-agent` | `Trusset-Lending-Hook/1.0` |
+| `x-hook-id` | The role's `id` |
+| `x-hook-type` | The event type |
+| `x-trusset-delivery-id` | The event's `id` |
+| `x-webhook-timestamp` | Unix seconds of this attempt |
+| `x-webhook-signature` | The signature, as lowercase hex |
+
+## Verify the signature
+
+The signature is HMAC-SHA256 over the timestamp, a dot and the raw body, keyed with the role's secret. The key is the whole secret string, `whsec_` included.
+
+Verify over the bytes you received. Do not parse the body and serialize it again: the order of the keys is not fixed.
+
+```typescript
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import express from 'express';
+
+const app = express();
+
+app.post('/hooks/credit-desk', express.raw({ type: 'application/json' }), (req, res) => {
+  const timestamp = req.header('x-webhook-timestamp') ?? '';
+  const signature = req.header('x-webhook-signature') ?? '';
+  const expected = createHmac('sha256', process.env.TRUSSET_ROLE_SECRET!)
+    .update(`${timestamp}.`)
+    .update(req.body)
+    .digest('hex');
+  const fresh = Math.abs(Date.now() / 1000 - Number(timestamp)) <= 300;
+  const valid = signature.length === expected.length && timingSafeEqual(Buffer.from(signature), Buffer.from(expected));
+  if (!fresh || !valid) return res.status(401).end();
+  const event = JSON.parse(req.body.toString('utf8'));
+  if (!seen.has(event.id)) {
+    seen.add(event.id);
+    handle(event);
+  }
+  res.status(200).end();
+});
+```
+
+The SDK does the same with [`readLoanEvent`](/sdk/lending/loan-events).
+
+## De-duplicate on the ID
+
+A delivery can arrive more than once: a retry repeats an attempt whose answer Trusset did not get. The `id` is the same each time. Keep the IDs you handled and answer `2xx` to a repeat without acting again.
+
+## Retries
+
+Answer `2xx` within 15 seconds. Trusset makes up to 8 attempts, waiting 10 seconds, 30 seconds, 1 minute, 5 minutes, 15 minutes, 30 minutes and 60 minutes between them.
+
+| Outcome | Retried |
+|---|---|
+| No answer in 15 seconds, a connection or DNS error | Yes |
+| `408`, `425`, `429` or any `5xx` | Yes |
+| Any other status, a redirect, a host that is not public | No. The delivery fails |
+
+Redirects are not followed, and an answer body above 64 KB counts as a failure. After [Rotate Role Secret](/endpoints/lending/rotate-role-secret), every later attempt is signed with the new secret, retries included.
+
+[List Role Deliveries](/endpoints/lending/list-role-deliveries) shows each delivery with its status and attempts. Delivered and failed deliveries are kept for 30 days.

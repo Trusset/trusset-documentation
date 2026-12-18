@@ -1,0 +1,132 @@
+---
+title: "Loan Rules"
+description: "A loan limit, approvals by role and notifications on a market, and the steps that put them on chain"
+---
+
+<Note>
+  Available from `@trusset/sdk` 0.14.0.
+</Note>
+
+`lending.rules` keeps the [loan rules](/endpoints/lending/loan-rules) of a market. A rule says what the market does when a loan is created, increased, repaid, closed or liquidated: `require` an approval, `refuse` the loan or `notify` roles. The Issuer Portal shows them as **Hooks**.
+
+`create`, `update` and `remove` sign nothing. A `notify` rule works at once. A `require` or `refuse` rule binds the market only after `apply`, which a wallet signs. Trusset never signs.
+
+Only new credit can be held back. Repayment, closing a loan, the return of collateral, liquidation and a liquidity provider's withdrawal never depend on a rule.
+
+## Set a loan limit
+
+```typescript
+const { asset } = await trusset.lending.rules.list(marketId)
+const limit = (500_000n * 10n ** BigInt(asset.decimals)).toString()
+
+await trusset.lending.rules.create(marketId, {
+  trigger: 'loan.created',
+  condition: { field: 'amount', op: 'gt', value: limit },
+  action: 'refuse',
+})
+```
+
+`condition.value` is a whole number in the smallest unit of the borrow asset, as a string of digits. Every other amount in the SDK is a decimal string, so scale this one yourself with `asset.decimals`.
+
+The limit counts per loan, not per borrower, and it always binds further draws: for a draw the market compares the loan's principal plus the draw. `gt` refuses amounts above the value, `gte` the value itself too.
+
+## Require an approval above an amount
+
+```typescript
+await trusset.lending.rules.create(marketId, {
+  trigger: 'loan.created',
+  condition: { field: 'amount', op: 'gte', value: (100_000n * 10n ** BigInt(asset.decimals)).toString() },
+  action: 'require',
+  requireRoles: [creditDesk.ref],
+  notifyRoles: [creditDesk.ref],
+})
+```
+
+`requireRoles` takes 1 to 4 roles: a custom role as `role:<id>`, or `std:MARKET_ADMIN`, `std:MARKET_ISSUER`, `std:MARKET_GUARDIAN` or `std:MARKET_LOAN_APPROVER`. Every role approves with its own wallet, and the market admin does not stand in for a role. Leave `condition` out to require the approval for every loan.
+
+`notifyRoles` takes up to 8 custom roles. A role with an HTTPS address is sent the [loan events](/sdk/lending/loan-events) the rule matches. A rule with `action: 'notify'` does only that, and it also takes `loan.repaid`, `loan.closed` and `loan.liquidated`.
+
+The approval itself is given with [`lending.approvals.approve`](/sdk/lending/approvals#markets-with-loan-rules).
+
+## Apply the rules
+
+```typescript
+let applied = await trusset.lending.rules.apply(marketId, {}, { signer: admin })
+
+while (applied.nextStep) {
+  applied = await trusset.lending.rules.apply(marketId, {}, { signer: admin })
+}
+
+console.log(applied.remaining, applied.rules.map(rule => rule.status))
+```
+
+Each call with a signer signs one step and confirms it. A first apply takes up to three: `CREATE_RULES` builds the market's rules contract, `SET_RULES` writes the full set, and `SET_GATE` points the market at it. Later changes take one.
+
+| `step` | Signed by |
+|---|---|
+| `CREATE_RULES` | Any verified wallet of your instance |
+| `SET_RULES`, `EMPTY_RULES` | The market admin, or a wallet holding `LOAN_RULES_ROLE` |
+| `SET_GATE`, `CLEAR_GATE` | The market admin, or a wallet with the `setLoanApprovals` function permission |
+
+Without options, `apply` returns the next step unsigned. Read `warnings` and `effects` before anyone signs: an apply on a market that already enforces rules makes the approvals given so far void.
+
+```typescript
+const prepared = await trusset.lending.rules.apply(marketId, { signerAddress })
+console.log(prepared.step, prepared.remaining, prepared.warnings.map(warning => warning.code))
+
+const tx = await admin.sendTransaction(prepared.transaction)
+await tx.wait()
+
+const confirmed = await trusset.lending.rules.confirmApply(marketId, tx.hash)
+console.log(confirmed.nextStep)
+```
+
+`apply(marketId, undefined, { txHash })` confirms one step the same way, and `confirmApply` takes up to 3 hashes. `RULES_CURRENT` means the chain already enforces the recorded rules. `RULES_NOT_AVAILABLE` means the network carries no rules factory.
+
+## Read the rules
+
+```typescript
+const state = await trusset.lending.rules.list(marketId)
+
+for (const rule of state.rules) console.log(rule.id, rule.action, rule.active, rule.status)
+console.log(state.applyNeeded, state.pendingSteps, state.external.length)
+```
+
+| Issuer Portal | In the SDK |
+|---|---|
+| **Active** | `active: true` and `status` is `'enforced'` or `null` |
+| **Sign to apply** | `active: true` with `status: 'unsigned'`, or `active: false` with `status: 'enforced'` |
+| **Off** | `active: false` and `status` is `'unsigned'` or `null` |
+| **On chain only** | An entry of `external` |
+
+`status` is `null` on a `notify` rule. `external` holds rules the rules contract enforces that no record matches. The next apply removes them.
+
+`funding` lists what each registered vault may still lend to the market, so a limit can be read against it. `room` is the vault's draw cap minus its current position in the market, and never more than its idle funds.
+
+`limits` carries the caps: 20 rules per market, 8 active `require` and `refuse` rules, 4 roles to require and 8 to notify.
+
+## Change, switch off or delete a rule
+
+```typescript
+await trusset.lending.rules.update(marketId, ruleId, { condition: { field: 'amount', op: 'gt', value: limit } })
+
+await trusset.lending.rules.update(marketId, ruleId, { active: false })
+
+await trusset.lending.rules.remove(marketId, ruleId)
+```
+
+For a `require` or `refuse` rule, each of these changes the record only. The market keeps enforcing the earlier state until the next `apply`.
+
+Creating and changing a rule need the Scale plan. Reading, `update` with exactly `{ active: false }`, `remove` and `apply` work on every plan.
+
+The refusal codes of the rule routes are exported as the type `LoanRuleErrorCode`.
+
+## Methods and endpoints
+
+| Method | Endpoint |
+|---|---|
+| `rules.list` | [List Rules](/endpoints/lending/list-rules) |
+| `rules.create` | [Create Rule](/endpoints/lending/create-rule) |
+| `rules.update` | [Update Rule](/endpoints/lending/update-rule) |
+| `rules.remove` | [Delete Rule](/endpoints/lending/delete-rule) |
+| `rules.apply`, `rules.confirmApply` | [Apply Rules](/endpoints/lending/apply-rules) |

@@ -1,0 +1,102 @@
+---
+title: "Permissions"
+description: "Read who may call which function of a market, grant single functions, and assign or remove a role"
+---
+
+<Note>
+  Available from `@trusset/sdk` 0.14.0.
+</Note>
+
+`lending.permissions` reads and changes what a wallet may do on a market and its liquidation router. It works on two levels:
+
+- **Single functions.** One wallet gets one operational function, such as `setReserveRatio`.
+- **Roles.** One wallet gets a custom [role](/sdk/lending/roles): the role itself and every function it names, in one plan.
+
+Trusset never signs. A change is a plan of `grantRole` and `revokeRole` transactions. The wallet holding `DEFAULT_ADMIN_ROLE` on the market signs the role and the market functions, and the router admin signs the router functions.
+
+## Read permissions and role holders
+
+```typescript
+const view = await trusset.lending.permissions.get(marketId, { account: deskWallet })
+
+console.log(view.account?.permissions, view.holdersComplete)
+
+for (const role of view.roles) console.log(role.name, role.holders, role.hasEndpoint)
+```
+
+The view carries the `catalogue` of the 24 delegable functions, each with a `label` and a `description`, and the `holders` of single functions. `roles` lists every custom role of your instance with the wallets that hold it on this market. `rolesComplete` is `false` when that list may miss a holder. `templates` lists the seven role templates, and `maxChanges` is `32`.
+
+## Assign a role
+
+```typescript
+const assigned = await trusset.lending.permissions.change(
+  marketId,
+  { account: deskWallet, role: creditDesk.ref, roleAction: 'assign' },
+  { signer: admin },
+)
+
+if ('confirmed' in assigned) console.log(assigned.confirmed, assigned.role?.verified, assigned.transactions.length)
+```
+
+With `{ signer }` the SDK builds the plan, signs every step in order and confirms with all the hashes. The first step grants the role itself, and one step follows per function the wallet does not hold yet.
+
+When the wallet already holds the role and its functions, nothing is signed. The call then returns the plan itself, with `requiresUserAction: false` and no `confirmed`.
+
+Before it signs anything, the SDK reads `requiredSigners` from the plan. A signer that does not administer a contract the plan touches is refused with a `ValidationError`, and with `ROLE_UNREADABLE` when that could not be read.
+
+`role` also takes `template:<key>`, for example `template:risk-officer`. The role is created on first use, and the plan answers its `role:<id>` reference.
+
+## Remove a role
+
+```typescript
+const prepared = await trusset.lending.permissions.change(marketId, {
+  account: deskWallet,
+  role: creditDesk.ref,
+  roleAction: 'remove',
+})
+
+console.log(prepared.steps.length, prepared.kept)
+```
+
+Removing revokes the functions of the role and the role itself last. A function that another role of the wallet still covers stays, and `kept` names it with the roles that cover it.
+
+Without options, `change` returns the plan unsigned. Sign each `steps` entry in order, then confirm with the body the plan carries:
+
+```typescript
+const txHashes: string[] = []
+for (const step of prepared.steps) {
+  const tx = await admin.sendTransaction({ to: step.to, data: step.data })
+  await tx.wait()
+  txHashes.push(tx.hash)
+}
+
+const result = await trusset.lending.permissions.confirmChange(marketId, prepared.confirm.body, txHashes)
+console.log(result.confirmed, result.missing)
+```
+
+Always confirm with `prepared.confirm.body`. It names only what changes, and after a template it carries the `role:<id>` of the role that was created.
+
+## Grant single functions
+
+```typescript
+await trusset.lending.permissions.change(
+  marketId,
+  { account: deskWallet, grant: ['setReserveRatio'], revoke: ['setConfig'] },
+  { signer: admin },
+)
+```
+
+`grant` and `revoke` together name 1 to 32 keys. A role and single functions do not go into one call: that is refused with `ROLE_WITH_PERMISSIONS`. `change(marketId, input, { txHash })` confirms a plan of one transaction you broadcast yourself.
+
+## When the confirm fails
+
+A plan can be mined and the confirm call still fail, for example on a network error. The SDK then throws a `ConfirmationError`. Its message carries the exact `confirmChange` call to repeat, with the confirm body and the hashes, and `err.transactions` lists what was signed. Nothing has to be signed again.
+
+The refusal codes of the permission routes are exported as the type `PermissionErrorCode`.
+
+## Methods and endpoints
+
+| Method | Endpoint |
+|---|---|
+| `permissions.get` | [Get Function Permissions](/endpoints/lending/get-permissions) |
+| `permissions.change`, `permissions.confirmChange` | [Set Function Permissions](/endpoints/lending/set-permissions) |

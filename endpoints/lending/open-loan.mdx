@@ -213,6 +213,35 @@ When the market names an approvals contract that the Trusset approvals factory d
 
 A market created as approve-only whose lender of record has not signed the switch yet answers `409 LOAN_APPROVALS_PENDING`. Loans open once the market admin signs the switch (setup step `enableLoanApprovals`), or clears the request by switching approvals off with [Set Loan Approvals](/endpoints/lending/set-loan-approvals).
 
+## Loans under loan rules
+
+On a market that runs [loan rules](/endpoints/lending/loan-rules), the build reads the rules for this borrower, loan and amount before it returns calldata. The market enforces the same rules on chain when the transaction runs.
+
+| Outcome | Answer |
+|---|---|
+| No rule matches, or every required role approved | The calldata, with `loanApproval: { approvals, rules: true, approvalRequired }`. `approvalRequired` is `true` when the loan opens on approvals, which it consumes |
+| A `refuse` rule matches | `409 LOAN_REFUSED_BY_RULE`. No approval opens this loan |
+| A `require` rule matches and a role has not approved | `409 LOAN_APPROVAL_REQUIRED` |
+| The rules could not read the loan | `409 LOAN_UNREADABLE` |
+| The rules could not be read just now | `503 RULES_STATE_UNAVAILABLE`. Retry shortly |
+
+`LOAN_REFUSED_BY_RULE` carries `details: { limit, decimals, symbol, perLoan, marketId, loanId }`. `limit` is the most the market lends per loan, in the smallest unit of the borrow asset, and `perLoan` is always `true`: the limit counts per loan, not per borrower. `limit` is `null` when the refusing rule has no amount.
+
+Under rules, `LOAN_APPROVAL_REQUIRED` carries other details than on an approve-only market:
+
+| Field | Meaning |
+|---|---|
+| `approvals` | The market's rules contract |
+| `required` | `{ ref, name, roleId }` of each role that has to approve |
+| `missing` | The required roles that have not approved yet |
+| `sameApprover` | `true` when one wallet approved for two roles. Each role needs its own approver |
+| `requested` | `{ amount, amountRaw }`: the amount this call asked for |
+| `loanId` | The loan the rules were read for, `0` for a new loan |
+| `marketId` | The market ID to request the approval on |
+| `request` | `{ method, path }` of [Create Loan Request](/endpoints/lending/create-loan-request), relative to `/lending-external-securities-v2/api` |
+
+An approval under rules covers one amount. Open the loan for the amount that was requested and approved, or for less.
+
 ## Response Fields
 
 Confirming returns `201`.
@@ -229,7 +258,7 @@ Confirming returns `201`.
     <ResponseField name="offering" type="object">See [What the loan will cost](#what-the-loan-will-cost-and-when-it-is-due).</ResponseField>
     <ResponseField name="transactionFee" type="object">The opening fee, present only when it is not zero.</ResponseField>
     <ResponseField name="warnings" type="array">See [Warnings](#warnings).</ResponseField>
-    <ResponseField name="loanApproval" type="object">On an approve-only market, the approval that covers this loan: `{ approvals, approved: { amount, amountRaw, validUntil } }`, or `{ approvals, readable: false }` when the approvals contract could not be read. See [Loan approvals](#loan-approvals). Returned when `txHash` is omitted.</ResponseField>
+    <ResponseField name="loanApproval" type="object">On an approve-only market, the approval that covers this loan: `{ approvals, approved: { amount, amountRaw, validUntil } }`, or `{ approvals, readable: false }` when the approvals contract could not be read. See [Loan approvals](#loan-approvals). On a market with loan rules: `{ approvals, rules: true, approvalRequired }`. See [Loans under loan rules](#loans-under-loan-rules). Returned when `txHash` is omitted.</ResponseField>
     <ResponseField name="confirmWithClientReference" type="boolean">`true` when `clientReference` passed the check on the build call. Send it again on the confirm call.</ResponseField>
     <ResponseField name="txHash" type="string">Transaction hash. Returned when confirming.</ResponseField>
     <ResponseField name="loanId" type="string">On-chain loan ID, parsed from the `LoanOpened` event. Use this on every subsequent loan operation. Returned when confirming.</ResponseField>
@@ -569,7 +598,10 @@ The price, supply-cap, collateral-value and liquidity checks run in the order th
 | `AGREEMENT_LIMIT_EXCEEDED` | `409` | The borrower's framework agreement has less left than `borrowAmount`. `details.remainingLimit` says how much; when that is below the market minimum borrow, `details.minBorrowAmount` is set and only the bank can help |
 | `LOAN_NOT_RECORDED` | `409` | E-Signatures are `REQUIRED` and a loan of this wallet is open on chain without a recorded confirm, so the build cannot tell which agreement it used. Send that loan's open transaction hash to the open-loan confirm, or retry in a minute while the position sweep records it |
 | `AGREEMENT_TERM_CHANGED` | `409` | The market's loan term changed after the agreement was signed: a loan opened now would fall due earlier than the signed schedule allows. Ask the bank for a new agreement on the current term |
-| `LOAN_APPROVAL_REQUIRED` | `409` | The market runs approve-only loans and no approval covers this loan. `details` carries `approvals`, `readable`, `approved`, `requested`, `loanId`, `marketId` and `request`. See [Loan approvals](#loan-approvals) |
+| `LOAN_APPROVAL_REQUIRED` | `409` | The market runs approve-only loans and no approval covers this loan. `details` carries `approvals`, `readable`, `approved`, `requested`, `loanId`, `marketId` and `request`. See [Loan approvals](#loan-approvals). On a market with loan rules, a required role has not approved: `details` carries `required` and `missing`. See [Loans under loan rules](#loans-under-loan-rules) |
+| `LOAN_REFUSED_BY_RULE` | `409` | A rule of the market refuses this loan, for example its loan limit. `details` carries `limit`, `decimals`, `symbol` and `perLoan` |
+| `LOAN_UNREADABLE` | `409` | The market's rules could not read this loan, so nothing was built |
+| `RULES_STATE_UNAVAILABLE` | `503` | The rules of the market could not be read just now. Retry shortly |
 | `LOAN_APPROVALS_PENDING` | `409` | The market was created as approve-only and its lender of record has not signed the switch yet. Loans open once the market admin signs it (setup step `enableLoanApprovals`), or clears the request by switching approvals off |
 | `LOAN_APPROVAL_STATE_UNAVAILABLE` | `503` | The chain could not be read to check the approval, so nothing was built |
 | `INVALID_SIGNED_PRICE` | `400` | The `signedPrice` is malformed, expired, dated in the future or older than the oracle's price age window, or it was signed by a wallet that is not an authorized signer on the market's oracle, which `details.signer` then names. Sign a fresh quote with [Sign Price](/endpoints/lending/sign-price) |

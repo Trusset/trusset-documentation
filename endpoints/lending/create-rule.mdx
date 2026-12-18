@@ -1,0 +1,153 @@
+---
+title: 'Create Rule'
+api: 'POST /lending-external-securities-v2/api/markets/{marketId}/rules'
+description: 'Record a loan rule on a market: require an approval, refuse a loan, or notify a role'
+---
+
+Records one [loan rule](/endpoints/lending/loan-rules) on a market. Nothing goes on chain here.
+
+- A `notify` rule works at once.
+- A `require` or `refuse` rule is recorded as `unsigned`. The chain enforces it after [Apply Rules](/endpoints/lending/apply-rules).
+
+<Note>
+  Needs the Scale plan, which includes lending hooks. Other plans get `403 PLAN_REQUIRED`. Rules set up before keep working, and reading, switching off, deleting and applying work on every plan. See [Plans and Limits](/endpoints/plans-and-limits).
+</Note>
+
+## Path Parameters
+
+<ParamField path="marketId" type="string" required>The market's record ID, as `id` on [List Markets](/endpoints/lending/list-markets), not its contract address. See [Market IDs](/endpoints/lending/list-markets#market-ids).</ParamField>
+
+## Body Parameters
+
+The body takes these fields and no others.
+
+<ParamField body="trigger" type="string" required>
+  `loan.created`, `loan.increased`, `loan.repaid`, `loan.closed` or `loan.liquidated`.
+</ParamField>
+
+<ParamField body="action" type="string" required>
+  `require`, `refuse` or `notify`. `require` and `refuse` go with `loan.created` and `loan.increased` only.
+</ParamField>
+
+<ParamField body="condition" type="object | null">
+  `null`, the default, matches every loan. Otherwise `{ "field": "amount", "op": "gte" | "gt", "value": "<digits>" }`, with `value` as a whole number in the smallest unit of the borrow asset. `gte` needs a value above zero. A `refuse` rule needs a condition.
+</ParamField>
+
+<ParamField body="requireRoles" type="string[]">
+  On `require`: 1 to 4 role references, each named once. `role:<id>` for a custom role, or `std:MARKET_ADMIN`, `std:MARKET_ISSUER`, `std:MARKET_GUARDIAN` or `std:MARKET_LOAN_APPROVER`. Not allowed on other actions.
+</ParamField>
+
+<ParamField body="notifyRoles" type="string[]">
+  Up to 8 custom roles, as `role:<id>`, that are sent the event. A `notify` rule needs at least one. Only a role with an HTTPS address receives anything.
+</ParamField>
+
+<ParamField body="alsoOnIncrease" type="boolean">
+  Only with `loan.created`: the rule also applies when the loan draws more. Defaults to `true` on `require` and `false` on `notify`. Always `true` on `refuse`, where `false` is refused.
+</ParamField>
+
+<ParamField body="active" type="boolean" default="true">
+  `false` records the rule switched off.
+</ParamField>
+
+## Response Fields
+
+Answers `201`.
+
+<ResponseField name="data" type="object">
+  <Expandable>
+    <ResponseField name="marketId" type="string">The market's record ID on your instance.</ResponseField>
+    <ResponseField name="rule" type="object">The rule with `id`, `trigger`, `alsoOnIncrease`, `condition`, `action`, `requireRoles`, `notifyRoles`, `active`, `enforceable`, `createdAt` and `updatedAt`. Read `status` on [List Rules](/endpoints/lending/list-rules).</ResponseField>
+  </Expandable>
+</ResponseField>
+
+<RequestExample>
+```bash cURL
+curl -X POST "https://api.trusset.org/lending-external-securities-v2/api/markets/{marketId}/rules" \
+  -H "X-API-Key: trusset_your_key_here" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "trigger": "loan.created",
+    "condition": { "field": "amount", "op": "gt", "value": "500000000000" },
+    "action": "refuse"
+  }'
+```
+```typescript TypeScript
+const url = `https://api.trusset.org/lending-external-securities-v2/api/markets/${marketId}/rules`;
+const headers = { 'X-API-Key': 'trusset_your_key_here', 'Content-Type': 'application/json' };
+const res = await fetch(url, {
+  method: 'POST',
+  headers,
+  body: JSON.stringify({
+    trigger: 'loan.created',
+    condition: { field: 'amount', op: 'gte', value: '100000000000' },
+    action: 'require',
+    requireRoles: [creditDesk.ref],
+    notifyRoles: [creditDesk.ref]
+  })
+});
+const { data } = await res.json();
+console.log(data.rule.id);
+```
+</RequestExample>
+
+<ResponseExample>
+```json 201 Loan Limit
+{
+  "success": true,
+  "data": {
+    "rule": {
+      "id": "cmb2r7k1v0003rule5678mnop",
+      "trigger": "loan.created",
+      "alsoOnIncrease": true,
+      "condition": { "field": "amount", "op": "gt", "value": "500000000000" },
+      "action": "refuse",
+      "requireRoles": [],
+      "notifyRoles": [],
+      "active": true,
+      "createdAt": "2026-12-18T09:20:00.000Z",
+      "updatedAt": "2026-12-18T09:20:00.000Z",
+      "enforceable": true
+    },
+    "marketId": "cm4x9k2p70001lending0001"
+  },
+  "error": null,
+  "metadata": {
+    "timestamp": "2026-12-18T09:20:00.000Z",
+    "requestId": "550e8400-e29b-41d4-a716-446655440000",
+    "instanceId": "inst_abc123"
+  }
+}
+```
+```json Error - Invalid Rule
+{
+  "success": false,
+  "data": null,
+  "error": {
+    "code": "INVALID_RULE",
+    "message": "A refuse rule needs an amount.",
+    "details": { "field": "condition" }
+  }
+}
+```
+</ResponseExample>
+
+## Error Codes
+
+| Code | HTTP | Cause |
+|---|---|---|
+| `VALIDATION_ERROR` | `400` | A field is missing or has the wrong type, or the body carries a field that is not listed above |
+| `INVALID_RULE` | `400` | The rule does not hold together. `details.field` names the field, and `message` says why |
+| `INVALID_ROLE_REF` | `400` | A reference is neither `role:<id>` nor a standard role |
+| `MISSING_MARKET_ID` | `400` | `marketId` is longer than 100 characters |
+| `NO_MARKET_ADDRESS` | `400` | The market has no on-chain address yet |
+| `AUTH_REQUIRED` | `401` | The request carries no instance |
+| `PLAN_REQUIRED` | `403` | Your plan does not include lending hooks |
+| `MARKET_NOT_FOUND` | `404` | No market with this ID belongs to your instance |
+| `ROLE_NOT_FOUND` | `404` | A reference names no role of your instance. `details.refs` lists them |
+| `RULE_LIMIT` | `409` | The market already holds 20 rules |
+| `ENFORCEABLE_RULE_LIMIT` | `409` | The market already has 8 active `require` and `refuse` rules |
+| `DUPLICATE_RULE` | `409` | The market already has this exact rule. `details.ruleId` names it |
+| `RATE_LIMIT_EXCEEDED` | `429` | More than 10 writes in the minute |
+| `RULE_CREATE_FAILED` | `500` | Unexpected failure. Retry, or contact support with the request ID |
+| `PLAN_UNREADABLE` | `503` | The plan could not be read, so nothing was decided. Retry shortly |
+| `RULES_UNAVAILABLE` | `503` | Rules are not available just now. Retry shortly |
