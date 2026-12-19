@@ -30,7 +30,9 @@ The body takes these fields and no others.
 </ParamField>
 
 <ParamField body="condition" type="object | null">
-  `null`, the default, matches every loan. Otherwise `{ "field": "amount", "op": "gte" | "gt", "value": "<digits>" }`, with `value` as a whole number in the smallest unit of the borrow asset. `gte` needs a value above zero. A `refuse` rule needs a condition. A `loan.at_risk` rule needs `{ "field": "healthFactor", "op": "lt", "value": "1.2" }`, with `value` as a decimal string above 0 and below 100 with at most 4 decimals.
+  `null`, the default, matches every loan. Otherwise `{ "field": "amount", "op": "gte" | "gt", "value": "<digits>" }`, with `value` as a whole number in the smallest unit of the borrow asset. `gte` needs a value above zero. A `refuse` rule needs a condition. A `loan.at_risk` rule needs `{ "field": "healthFactor", "op": "lt", "value": "1.2" }`, with `value` as a decimal string above 0 and below 100 with at most 4 decimals. The limit is stored without trailing zeros, so `1.20` is stored and returned as `1.2`.
+
+  A `refuse` rule on `loan.created` needs a limit above the market's minimum borrow amount. A limit at or below it would refuse every new loan, so the call answers `400 BELOW_MIN_BORROW`.
 </ParamField>
 
 <ParamField body="requireRoles" type="string[]">
@@ -137,6 +139,7 @@ console.log(data.rule.id);
 |---|---|---|
 | `VALIDATION_ERROR` | `400` | A field is missing or has the wrong type, or the body carries a field that is not listed above |
 | `INVALID_RULE` | `400` | The rule does not hold together. `details.field` names the field, and `message` says why |
+| `BELOW_MIN_BORROW` | `400` | A `refuse` rule on `loan.created` has a limit at or below the market's minimum borrow amount, so no new loan could open. `details` carries `field`, `minBorrowAmount` and `minBorrowAmountRaw`. Raise the limit |
 | `INVALID_ROLE_REF` | `400` | A reference is neither `role:<id>` nor a standard role |
 | `MISSING_MARKET_ID` | `400` | `marketId` is longer than 100 characters |
 | `NO_MARKET_ADDRESS` | `400` | The market has no on-chain address yet |
@@ -146,8 +149,18 @@ console.log(data.rule.id);
 | `ROLE_NOT_FOUND` | `404` | A reference names no role of your instance. `details.refs` lists them |
 | `RULE_LIMIT` | `409` | The market already holds 20 rules |
 | `ENFORCEABLE_RULE_LIMIT` | `409` | The market already has 8 active `require` and `refuse` rules |
-| `DUPLICATE_RULE` | `409` | The market already has this exact rule. `details.ruleId` names it |
+| `DUPLICATE_RULE` | `409` | The market already has a rule with the same effect. `details.ruleId` names it. See [Duplicate rules](#duplicate-rules) |
 | `RATE_LIMIT_EXCEEDED` | `429` | More than 10 writes in the minute |
 | `RULE_CREATE_FAILED` | `500` | Unexpected failure. Retry, or contact support with the request ID |
 | `PLAN_UNREADABLE` | `503` | The plan could not be read, so nothing was decided. Retry shortly |
+| `CHAIN_UNAVAILABLE` | `503` | The market's minimum borrow amount could not be read for a `refuse` rule, so nothing was recorded. Retry shortly |
 | `RULES_UNAVAILABLE` | `503` | Rules are not available just now. Retry shortly |
+
+## Duplicate rules
+
+Two rules are the same when they would act the same way, whatever their spelling:
+
+- An amount condition `gt` N is the same as `gte` N + 1, so `gt 119999999` and `gte 120000000` are one rule.
+- A health limit is compared as a number, so `1.2`, `1.20` and `1.2000` are one limit.
+- Roles are compared as a set, in any order.
+- For `require` and `refuse`, the roles under `notifyRoles` do not count, because the chain holds the trigger, the action, the amount and the required roles only.
