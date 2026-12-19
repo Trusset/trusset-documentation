@@ -1,0 +1,129 @@
+---
+title: 'Update Market'
+api: 'PATCH /orderbooks/api/markets/{marketId}'
+description: 'Rename a market, change its quantity limits, or halt, resume or close it'
+---
+
+Changes the name, the status or the quantity limits of a market. The assets, decimals, `tickSize` and `lotSize` cannot change. Send only the fields you change.
+
+<Warning>
+  `CLOSED` is final. Closing cancels every open order of the market with reason `MARKET_CLOSED`, and no order can be submitted again. To stop trading for a while, set `HALTED` instead.
+</Warning>
+
+| `status` | Effect |
+|---|---|
+| `HALTED` | [Submit Order](/endpoints/orderbooks/submit-order) and [Amend Order](/endpoints/orderbooks/amend-order) answer `409 MARKET_HALTED`. Resting orders stay, cancels still work and `GTD` orders still expire |
+| `ACTIVE` | Resumes a halted market. Resting orders keep their priority |
+| `CLOSED` | Cancels every open order, one `ORDER_CANCELLED` event each, and ends the market |
+
+A status change is written to the [events feed](/endpoints/orderbooks/list-events) as `MARKET_STATUS`. A new name or new quantity limits are written as `MARKET_UPDATED`, before any `MARKET_STATUS` of the same request. An update that changes nothing writes no event. After a market is closed, the same `baseAsset` and `quoteAsset` can be used for a new one.
+
+New quantity limits apply to orders submitted or amended afterwards. Orders already resting are not checked again.
+
+Update Market works when the instance's credits are used up, so you can still halt or close a market.
+
+## Path Parameters
+
+<ParamField path="marketId" type="string" required>The market's `id`, a UUID. Any other value answers `404 MARKET_NOT_FOUND`.</ParamField>
+
+## Body Parameters
+
+<ParamField body="name" type="string">
+  A new display name, 1 to 80 characters after trimming, with no hidden characters.
+</ParamField>
+
+<ParamField body="status" type="string">
+  `ACTIVE`, `HALTED` or `CLOSED`.
+</ParamField>
+
+<ParamField body="minQuantity" type="string">
+  The smallest order quantity, a multiple of `lotSize` above 0, and at most `maxQuantity`.
+</ParamField>
+
+<ParamField body="maxQuantity" type="string | null">
+  The largest order quantity, a multiple of `lotSize` above 0 and at least `minQuantity`. `null` removes the limit.
+</ParamField>
+
+A fixed field such as `tickSize`, or an unknown one, answers `VALIDATION_ERROR` naming it. So does an empty body.
+
+## Response Fields
+
+<ResponseField name="data" type="object">
+  The updated market. See [Get Market](/endpoints/orderbooks/get-market) for each field.
+</ResponseField>
+
+<RequestExample>
+```bash cURL
+curl -X PATCH "https://api.trusset.org/orderbooks/api/markets/{marketId}" \
+  -H "X-API-Key: trusset_your_key_here" \
+  -H "Content-Type: application/json" \
+  -d '{"status": "HALTED"}'
+```
+```typescript TypeScript
+const res = await fetch(`https://api.trusset.org/orderbooks/api/markets/${marketId}`, {
+  method: 'PATCH',
+  headers: {
+    'X-API-Key': 'trusset_your_key_here',
+    'Content-Type': 'application/json'
+  },
+  body: JSON.stringify({ status: 'HALTED' })
+});
+const { data: market } = await res.json();
+```
+</RequestExample>
+
+<ResponseExample>
+```json Response
+{
+  "success": true,
+  "data": {
+    "id": "3f6c2a9e-8b1d-4c7e-9a52-1d0e7b4f6a21",
+    "name": "ACME shares in EUR",
+    "baseAsset": "ACME.SHARE",
+    "quoteAsset": "EUR",
+    "priceDecimals": 2,
+    "quantityDecimals": 0,
+    "tickSize": "0.01",
+    "lotSize": "1",
+    "minQuantity": "1",
+    "maxQuantity": "100000",
+    "status": "HALTED",
+    "sequence": "1045",
+    "createdAt": "2026-12-18T12:00:00.000Z",
+    "updatedAt": "2026-12-18T15:02:44.090Z"
+  },
+  "error": null,
+  "metadata": {
+    "requestId": "550e8400-e29b-41d4-a716-446655440000",
+    "timestamp": "2026-12-18T15:02:44.120Z",
+    "instanceId": "inst_abc123"
+  }
+}
+```
+```json Error - Closed
+{
+  "success": false,
+  "data": null,
+  "error": {
+    "code": "MARKET_CLOSED",
+    "message": "The market is closed."
+  },
+  "metadata": {
+    "requestId": "550e8400-e29b-41d4-a716-446655440000",
+    "timestamp": "2026-12-18T15:02:44.120Z",
+    "instanceId": "inst_abc123"
+  }
+}
+```
+</ResponseExample>
+
+## Error Codes
+
+| Code | HTTP | Cause |
+|---|---|---|
+| `VALIDATION_ERROR` | `400` | The body is empty, or a field is fixed, unknown or invalid. `error.field` names it, `"body"` for an empty body |
+| `MARKET_NOT_FOUND` | `404` | No market with this ID belongs to your instance |
+| `MARKET_CLOSED` | `409` | The market is closed and cannot change |
+| `RATE_LIMIT_EXCEEDED` | `429` | A rate limit is reached, usually the 10 writes a minute. Retry after `Retry-After`. See [Rate limits](/endpoints/orderbooks/introduction#rate-limits) |
+| `ENGINE_BUSY` | `503` | The market's queue is full, or the engine is at capacity and cannot load the market. Nothing changed. Retry after `Retry-After` |
+| `ENGINE_RETRY` | `503` | The outcome is unknown. Read the market with [Get Market](/endpoints/orderbooks/get-market), then retry if needed |

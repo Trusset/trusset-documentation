@@ -1,0 +1,139 @@
+---
+title: 'Amend Order'
+api: 'PATCH /orderbooks/api/markets/{marketId}/orders/{orderId}'
+description: 'Change the price or the quantity of a resting order'
+---
+
+Changes the price, the total quantity, or both, of an order that still rests on the book. `quantity` is the new total, not a change: it must stay above `filledQuantity`.
+
+| Change | Priority |
+|---|---|
+| Same price, smaller quantity | Kept. The order keeps its place in the queue |
+| Anything else | Lost. The order joins the back of the queue at its price, and trades at once if it now crosses |
+
+An order that crosses after the change trades like a new order: `fills` lists the trades, and its `selfTradePrevention` applies. A post-only order changed to a price that would trade is refused with `409 POST_ONLY_WOULD_CROSS` and stays as it was.
+
+Every amendment is written to the [events feed](/endpoints/orderbooks/list-events) as `ORDER_AMENDED`, with `priorityKept`, `previousPrice` and `previousQuantity` in its data.
+
+<Note>
+  An amendment is not idempotent. After a timeout, a dropped connection or any `5xx`, read the order with [Get Order](/endpoints/orderbooks/get-order) before you send it again.
+</Note>
+
+## Path Parameters
+
+<ParamField path="marketId" type="string" required>The market's `id`, a UUID. Any other value answers `404 MARKET_NOT_FOUND`.</ParamField>
+<ParamField path="orderId" type="string" required>The order's `id`, a UUID. Any other value answers `404 ORDER_NOT_FOUND`.</ParamField>
+
+## Body Parameters
+
+Send at least one of the two.
+
+<ParamField body="price" type="string">
+  The new limit price, a positive multiple of the market's `tickSize`.
+</ParamField>
+
+<ParamField body="quantity" type="string">
+  The new total quantity, a positive multiple of `lotSize`, at least `minQuantity`, at most `maxQuantity` when the market sets one, and above `filledQuantity`.
+</ParamField>
+
+## Response Fields
+
+<ResponseField name="data" type="object">
+  <Expandable>
+    <ResponseField name="order" type="object">The amended order. See [Get Order](/endpoints/orderbooks/get-order) for each field.</ResponseField>
+    <ResponseField name="fills" type="array">The trades the amended order made, with the fields of `fills` on [Submit Order](/endpoints/orderbooks/submit-order). Empty when nothing traded.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+<RequestExample>
+```bash cURL
+curl -X PATCH "https://api.trusset.org/orderbooks/api/markets/{marketId}/orders/{orderId}" \
+  -H "X-API-Key: trusset_your_key_here" \
+  -H "Content-Type: application/json" \
+  -d '{"quantity": "40"}'
+```
+```typescript TypeScript
+const res = await fetch(
+  `https://api.trusset.org/orderbooks/api/markets/${marketId}/orders/${orderId}`,
+  {
+    method: 'PATCH',
+    headers: {
+      'X-API-Key': 'trusset_your_key_here',
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({ quantity: '40' })
+  }
+);
+const { data } = await res.json();
+const { order, fills } = data;
+```
+</RequestExample>
+
+<ResponseExample>
+```json Response
+{
+  "success": true,
+  "data": {
+    "order": {
+      "id": "9b2e4f10-6c3a-4d8e-b1f7-2a5c9e0d4b63",
+      "marketId": "3f6c2a9e-8b1d-4c7e-9a52-1d0e7b4f6a21",
+      "clientOrderId": "ord-20261218-0001",
+      "accountId": "acct-1042",
+      "side": "BUY",
+      "type": "LIMIT",
+      "timeInForce": "GTC",
+      "price": "101.25",
+      "quantity": "40",
+      "filledQuantity": "30",
+      "remainingQuantity": "10",
+      "status": "PARTIALLY_FILLED",
+      "reason": null,
+      "postOnly": false,
+      "selfTradePrevention": "CANCEL_TAKER",
+      "expiresAt": null,
+      "sequence": "1043",
+      "createdAt": "2026-12-18T14:31:07.215Z",
+      "updatedAt": "2026-12-18T14:40:12.501Z"
+    },
+    "fills": []
+  },
+  "error": null,
+  "metadata": {
+    "requestId": "550e8400-e29b-41d4-a716-446655440000",
+    "timestamp": "2026-12-18T14:40:12.530Z",
+    "instanceId": "inst_abc123"
+  }
+}
+```
+```json Error - Not Above Filled
+{
+  "success": false,
+  "data": null,
+  "error": {
+    "code": "QUANTITY_NOT_ABOVE_FILLED",
+    "message": "The quantity must stay above the filled quantity."
+  },
+  "metadata": {
+    "requestId": "550e8400-e29b-41d4-a716-446655440000",
+    "timestamp": "2026-12-18T14:40:12.530Z",
+    "instanceId": "inst_abc123"
+  }
+}
+```
+</ResponseExample>
+
+## Error Codes
+
+| Code | HTTP | Cause |
+|---|---|---|
+| `VALIDATION_ERROR` | `400` | Neither `price` nor `quantity` is sent, or a field is unknown or invalid. `error.field` names it, `"body"` when neither is sent |
+| `NOTHING_TO_AMEND` | `400` | The new price and quantity equal the current ones |
+| `MARKET_NOT_FOUND` | `404` | No market with this ID belongs to your instance |
+| `ORDER_NOT_FOUND` | `404` | No order with this ID exists in this market |
+| `MARKET_HALTED` | `409` | The market is halted |
+| `MARKET_CLOSED` | `409` | The market is closed |
+| `ORDER_NOT_OPEN` | `409` | The order no longer rests: it is filled, cancelled, rejected or expired |
+| `POST_ONLY_WOULD_CROSS` | `409` | The new price would make a post-only order trade. The order is unchanged |
+| `QUANTITY_NOT_ABOVE_FILLED` | `409` | The new quantity is not above `filledQuantity` |
+| `ENGINE_BUSY` | `503` | The market's queue is full, or the engine is at capacity and cannot load the market. Nothing changed. Retry after `Retry-After` |
+| `ENGINE_RETRY` | `503` | The outcome is unknown. Read the order before you retry |

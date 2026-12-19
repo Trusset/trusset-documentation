@@ -1,0 +1,286 @@
+---
+title: 'Order Books'
+description: 'A matching engine for markets you define. You keep custody, settlement and compliance'
+---
+
+This reference is for the engineer who connects a trading venue to Trusset's matching engine. After reading it you can create a market, send orders, and settle and reconcile every trade from the events feed.
+
+The engine keeps one order book per market and matches orders by price, then by time of arrival. It records every order, every trade and an ordered feed of events. It holds no asset, moves no money and checks no balance.
+
+Everything around the match stays with you, the venue operator:
+
+| Stays with you | What that means |
+|---|---|
+| Custody | The engine never holds or moves an asset. Check that an account can pay or deliver before you submit its order |
+| Settlement | Every `TRADE` is an obligation between two of your accounts. You settle it in your own systems or on chain |
+| Compliance | Onboarding, eligibility and transfer rules. The engine knows an account only by its `accountId` |
+| Fees | The engine computes no trading fee, and never the notional of a trade |
+| Price references | The engine has no price band. A limit order trades at any price that crosses it |
+
+A market is private to the instance that created it. Orders of two instances never meet, and there is no shared liquidity between markets.
+
+## Base Path
+
+```
+https://api.trusset.org/orderbooks/api
+```
+
+Three route families sit under that path:
+
+| Family | Path | Covers |
+|---|---|---|
+| Markets | `/markets`, `/markets/{marketId}` | Create, list, read, halt and close markets |
+| Orders | `/markets/{marketId}/orders` | Submit, amend, cancel and read orders |
+| Market data | `/markets/{marketId}/book`, `/trades`, `/events` | Depth, the trade tape and the event feed |
+
+The earlier routes under `/orderbooks/stocks`, `/orderbooks/commodities` and `/orderbooks/external-securities` are retired. Every method on them answers `410 ROUTE_RETIRED`.
+
+Every request authenticates with an instance API key in the `X-API-Key` header and needs the Trading service on your instance. Without it the API answers `403 SERVICE_NOT_ENABLED`. See [Authentication](/endpoints/authentication). A market of another instance answers `404 MARKET_NOT_FOUND`, as if it did not exist.
+
+## Response envelope
+
+```json
+{
+  "success": true,
+  "data": { },
+  "error": null,
+  "metadata": {
+    "requestId": "550e8400-e29b-41d4-a716-446655440000",
+    "timestamp": "2026-12-18T12:00:00.000Z",
+    "instanceId": "inst_abc123"
+  }
+}
+```
+
+On failure, `success` is `false`, `data` is `null`, and `error` carries `code` and `message`. A `VALIDATION_ERROR` also names the offending input in `error.field`, or `"body"` when the body as a whole is wrong. Query strings, and the bodies of `POST`, `PATCH` and `DELETE` calls, are strict: an unknown parameter or field is refused the same way. A string `instanceId` is ignored, because the API key already names the instance.
+
+The gateway answers some errors before a request reaches the order book: `401 AUTH_REQUIRED` and `AUTH_FAILED`, `402 CREDIT_LIMIT_EXCEEDED`, `403 SERVICE_NOT_ENABLED` and `429 RATE_LIMIT_EXCEEDED`. It also answers `400 INVALID_INSTANCE_ID` for an `instanceId` that is not a single string. A body that is not valid JSON gets `400 VALIDATION_ERROR` with `error.field` `"body"`. These can lack `data` and `metadata.instanceId`, so read `success` and `error.code` first.
+
+## Markets and asset IDs
+
+A market is one book for a pair of asset IDs you define. `baseAsset` is what is traded, `quoteAsset` is what prices it. An ID is 1 to 64 characters from `A-Z`, `a-z`, `0-9` and `. _ : / -`, such as an ISIN, a ticker or your own reference. The engine does not look an ID up and does not check it against a token or a register.
+
+An instance holds one market per `baseAsset` and `quoteAsset` that is not `CLOSED`. Creating a second answers `409 MARKET_EXISTS`.
+
+| Status | Meaning |
+|---|---|
+| `ACTIVE` | Orders are accepted and matched |
+| `HALTED` | New orders and amendments are refused with `409 MARKET_HALTED`. Cancels still work, resting orders stay and `GTD` orders still expire |
+| `CLOSED` | Final. Every open order was cancelled with reason `MARKET_CLOSED`. The pair can be used for a new market |
+
+[Update Market](/endpoints/orderbooks/update-market) halts, resumes and closes a market.
+
+## Decimals, tick and lot
+
+Prices and quantities are decimal strings such as `"101.25"`. A value is digits, optionally followed by a point and more digits: no sign, no exponent, no spaces and no leading zeros. `"0.5"` is valid, `"00.5"` and `"010"` are not. Responses use the same form, with trailing zeros after the point removed and `"0"` for zero.
+
+Each market fixes its precision when it is created:
+
+| Field | Rule |
+|---|---|
+| `priceDecimals` | Digits after the point a price can carry, 0 to 12 |
+| `quantityDecimals` | Digits after the point a quantity can carry, 0 to 12 |
+| `tickSize` | Every price is a positive multiple of it |
+| `lotSize` | Every quantity is a positive multiple of it |
+| `minQuantity` | The smallest order quantity. Defaults to `lotSize` |
+| `maxQuantity` | The largest order quantity, or `null` for no limit |
+
+With `priceDecimals` 2 and `tickSize` `"0.05"`, `"101.25"` is a valid price and `"101.27"` is not.
+
+The engine counts in whole units: a price of `"101.25"` with `priceDecimals` 2 is 10125 units. A value above 9007199254740991 units is refused with `VALIDATION_ERROR` on its field and `error.details.reason` `VALUE_TOO_LARGE`. Pick decimals that leave room for your largest price and quantity. The total of a price level in [Get Book](/endpoints/orderbooks/get-book) can pass that value and stays exact. The assets, decimals, `tickSize` and `lotSize` cannot change after creation.
+
+## Accounts and self-trade prevention
+
+`accountId` is your own reference for the trader behind an order: 1 to 64 characters from `A-Z`, `a-z`, `0-9` and `. _ : -`. Use an opaque ID, never a name or an e-mail address. The engine keys idempotency and self-trade prevention on it.
+
+Two orders of the same `accountId` never trade with each other. When an incoming order meets a resting order of its own account, the incoming order's `selfTradePrevention` decides:
+
+| Value | Effect |
+|---|---|
+| `CANCEL_TAKER` | The default. The rest of the incoming order is cancelled. The resting order stays |
+| `CANCEL_MAKER` | The resting order is cancelled and matching continues |
+| `CANCEL_BOTH` | The resting order and the rest of the incoming order are cancelled |
+
+A cancelled order carries reason `SELF_TRADE`. Trades made before the self-match stand.
+
+## Order types and time in force
+
+Orders match by price, then by time of arrival. A trade executes at the price of the resting order.
+
+| `type` | `timeInForce` | Behaviour |
+|---|---|---|
+| `LIMIT` | `GTC` | The default. Trades what crosses, and the rest rests until it fills or is cancelled |
+| `LIMIT` | `GTD` | Like `GTC` until `expiresAt`, then `EXPIRED` |
+| `LIMIT` | `IOC` | Trades what crosses now. The rest is cancelled with reason `UNFILLED_REMAINDER` |
+| `LIMIT` | `FOK` | Fills completely at once, or is `REJECTED` with reason `FOK_NOT_FILLED` and trades nothing |
+| `MARKET` | `IOC` | The default for `MARKET`. Trades against the best prices. The rest is cancelled with `NO_LIQUIDITY` when nothing filled, else `UNFILLED_REMAINDER` |
+| `MARKET` | `FOK` | Fills completely at once, or is `REJECTED` with reason `FOK_NOT_FILLED` |
+
+`postOnly` applies to `LIMIT` orders with `GTC` or `GTD`. A post-only order whose price crosses the best opposite price is `REJECTED` with reason `POST_ONLY_WOULD_CROSS`, also when that opposite order belongs to the same account. So it only ever rests.
+
+A `GTD` order expires at `expiresAt`, also while the market is `HALTED`. Its `ORDER_EXPIRED` event can follow `expiresAt` by a moment, and by longer across a restart or while the engine is almost out of memory. Until then [Get Order](/endpoints/orderbooks/get-order) can still show the order open. It never trades after `expiresAt`.
+
+<Warning>
+  A `MARKET` order has no price limit and trades at whatever prices the book holds. To cap the price, send a `LIMIT` order with `timeInForce` `IOC`.
+</Warning>
+
+| Order status | Meaning |
+|---|---|
+| `OPEN` | Resting, nothing filled |
+| `PARTIALLY_FILLED` | Resting, part filled |
+| `FILLED` | Filled completely |
+| `CANCELLED` | Ended before it filled. `reason` says why |
+| `REJECTED` | Refused by the book on arrival. `reason` says why |
+| `EXPIRED` | A `GTD` order reached `expiresAt`. `reason` is `EXPIRED` |
+
+| `reason` | Status | Cause |
+|---|---|---|
+| `CANCELLED_BY_CLIENT` | `CANCELLED` | [Cancel Order](/endpoints/orderbooks/cancel-order) |
+| `MASS_CANCEL` | `CANCELLED` | [Cancel Orders](/endpoints/orderbooks/cancel-orders) |
+| `SELF_TRADE` | `CANCELLED` | Self-trade prevention |
+| `UNFILLED_REMAINDER` | `CANCELLED` | The rest of an `IOC` order, or of a `MARKET` order that filled in part |
+| `NO_LIQUIDITY` | `CANCELLED` | A `MARKET` order found nothing to trade with |
+| `MARKET_CLOSED` | `CANCELLED` | The market was closed |
+| `POST_ONLY_WOULD_CROSS` | `REJECTED` | A post-only order's price crossed the best opposite price |
+| `FOK_NOT_FILLED` | `REJECTED` | A `FOK` order could not fill completely |
+| `EXPIRED` | `REJECTED` | A `GTD` order's `expiresAt` passed before it reached the book. It traded nothing |
+| `EXPIRED` | `EXPIRED` | `expiresAt` passed |
+
+## Idempotency
+
+Every new order carries a `clientOrderId` of 1 to 64 characters from `A-Z`, `a-z`, `0-9` and `. _ : -`. It is unique per market and `accountId` among open orders and orders created in the last 24 hours.
+
+Sending a `clientOrderId` again for the same account returns the stored order with `duplicate: true` and HTTP `200`. No second order is created, and the body of the repeat is not compared with the first. The stored order comes back even when the repeated body would now be refused, for example because its `expiresAt` has passed or the quantity limits changed. A new order answers `201`.
+
+A `REJECTED` order keeps its `clientOrderId` too, so send a new one to try again. A request refused with an error, such as `VALIDATION_ERROR` or `MARKET_HALTED`, stores nothing and leaves the ID free.
+
+When a submit times out, loses its connection or gets any `5xx`, its outcome is unknown. Send the same body again with the same `clientOrderId`, after `Retry-After` when the answer has one. You get the stored order with `duplicate: true`, or a new one, never two. To check without resending, list the account's orders with [List Orders](/endpoints/orderbooks/list-orders) and `status=all`.
+
+`503 ENGINE_RETRY` means the engine could not confirm the write. `503 ENGINE_BUSY` means nothing was done: the market's queue is full, or the engine is at capacity.
+
+After an unknown outcome on an amendment or a cancel, read the order with [Get Order](/endpoints/orderbooks/get-order) before you send it again. [Cancel Order](/endpoints/orderbooks/cancel-order) itself is safe to repeat: cancelling an order that is already final returns it unchanged. An amendment is not. A repeated [Cancel Orders](/endpoints/orderbooks/cancel-orders) also cancels orders placed since the first.
+
+## Events feed
+
+Every change in a market is an event with the next sequence number of that market: 1, 2, 3 and on, with no gaps. [List Events](/endpoints/orderbooks/list-events) returns them in order after the sequence you pass as `after`. With `wait` set, the request is held for up to 25 seconds until a new event is committed.
+
+| Event | Written when |
+|---|---|
+| `ORDER_ACCEPTED` | An order enters the book, before it trades |
+| `ORDER_REJECTED` | An order is rejected on arrival |
+| `TRADE` | Two orders trade. It names both orders, both accounts and both `clientOrderId` values |
+| `ORDER_CANCELLED` | An order is cancelled, for any reason |
+| `ORDER_EXPIRED` | A `GTD` order expires |
+| `ORDER_AMENDED` | An order is amended |
+| `MARKET_STATUS` | The market's status changes |
+| `MARKET_UPDATED` | The market's name or quantity limits change |
+
+The feed is the complete record of a market. The responses of [Submit Order](/endpoints/orderbooks/submit-order) and [Amend Order](/endpoints/orderbooks/amend-order) show the trades of that request only. The resting side of a trade, expiries and cancels by self-trade prevention or a closure reach you through the feed. Settle from it.
+
+### Settle and reconcile from the feed
+
+<Steps>
+  <Step title="Keep a cursor per market">
+    Store the last sequence you processed for each market, starting at `0`.
+  </Step>
+  <Step title="Wait for events">
+    Call [List Events](/endpoints/orderbooks/list-events) with `after` set to the cursor and `wait=25`.
+  </Step>
+  <Step title="Process them in order">
+    Settle each `TRADE` and update your copy of each order. Process by sequence, so an event you see twice changes nothing.
+  </Step>
+  <Step title="Save the cursor with the result">
+    Save `nextAfter` in the same transaction as the processing, then call again. After a restart, read on from the saved cursor.
+  </Step>
+</Steps>
+
+The recipe holds one waiting request per market, and an instance can hold 100. Above 100 markets, poll the others with `wait=0` on a timer.
+
+`loadCursor` and `applyEvents` below stand for your own storage. `applyEvents` processes the events and saves `nextAfter` in one transaction. The timeout turns a dead connection into a retry.
+
+```typescript
+const base = 'https://api.trusset.org/orderbooks/api';
+const headers = { 'X-API-Key': 'trusset_your_key_here' };
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+let after = await loadCursor(marketId);
+let backoff = 1000;
+while (true) {
+  const res = await fetch(`${base}/markets/${marketId}/events?after=${after}&wait=25`, {
+    headers,
+    signal: AbortSignal.timeout(40000)
+  }).catch(() => null);
+  if (!res || res.status === 429 || res.status >= 500) {
+    const retryAfter = Number(res?.headers.get('Retry-After'));
+    await sleep(retryAfter > 0 ? retryAfter * 1000 : backoff);
+    backoff = Math.min(backoff * 2, 60000);
+    continue;
+  }
+  if (!res.ok) throw new Error(`Events stopped with HTTP ${res.status}`);
+  backoff = 1000;
+  const { data } = await res.json();
+  await applyEvents(marketId, data.events, data.nextAfter);
+  after = data.nextAfter;
+}
+```
+
+Each call costs one credit, about 3,456 a day per market when idle.
+
+## Ordering and durability
+
+- A `2xx` answer means the change is committed to the database. An acknowledged order is never lost.
+- Each market has a single writer. Commands apply one at a time, in the order the engine receives them.
+- Sequences are contiguous per market. The orders, trades and events of one command are committed together or not at all.
+- Reads never show uncommitted state. [Get Book](/endpoints/orderbooks/get-book) waits for writes in flight.
+- A `GTD` order never trades after its `expiresAt`, because expiries are applied before every command.
+- Each market queues up to 5,000 commands. Cancels and [Update Market](/endpoints/orderbooks/update-market) can use up to 10,000, so a halt or a cancel gets through when new orders answer `ENGINE_BUSY`.
+- When the engine is at capacity, a new `GTC` or `GTD` order answers `503 ENGINE_BUSY`. So can any write or [Get Book](/endpoints/orderbooks/get-book) on a market the engine has to load first, such as one not used for 10 minutes. On a loaded market, cancels, amendments, halts and `IOC`, `FOK` and `MARKET` orders are never refused for capacity. Cancels and [Update Market](/endpoints/orderbooks/update-market) still load a market as long as it fits in memory, and go first when markets wait to load.
+- Markets are independent of each other. There is no ordering across markets.
+
+## Rate limits
+
+| Limit | Applies to |
+|---|---|
+| 6,000 per minute per API key | Every request under `/orderbooks/api/markets` |
+| 18,000 per minute per instance | The same requests of all API keys of the instance together, except [Cancel Order](/endpoints/orderbooks/cancel-order) and [Cancel Orders](/endpoints/orderbooks/cancel-orders) |
+| 10 per minute per API key | [Create Market](/endpoints/orderbooks/create-market) and [Update Market](/endpoints/orderbooks/update-market), on top of the 6,000. The writes of other products that carry this limit draw on the same 10 |
+| 100 waiting requests per instance | [List Events](/endpoints/orderbooks/list-events) with `wait` above 0. One more answers `429 WAITERS_LIMIT` with `Retry-After` |
+| 50,000 open orders per market | New `LIMIT` orders with `GTC` or `GTD`. One more answers `409 OPEN_ORDER_LIMIT`. Other orders, amendments and cancels still work |
+
+Order book requests count against their own limits, not against the 200 per minute that other endpoints of an API key share. Exceeding a per-minute limit returns `429` with code `RATE_LIMIT_EXCEEDED` and a `Retry-After` header in seconds. The 6,000 limit reports its state in `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset`, the 10 per minute limit in `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset`. A `429` from the 18,000 limit reports that limit in the `X-RateLimit` headers. See [Rate Limits](/endpoints/rate-limits).
+
+## Credits
+
+Every request costs one credit of the instance's monthly allowance, a long poll included, however long it waits. Responses past authentication carry `X-Credits-Limit`, `X-Credits-Remaining` and `X-Credits-Reset`. A refusal before that, such as a `401` or malformed JSON, carries none. Credits of a request that fails with a `5xx`, `ENGINE_BUSY` and `ENGINE_RETRY` included, are refunded. When the allowance is used up, the API answers `402 CREDIT_LIMIT_EXCEEDED`. [Cancel Order](/endpoints/orderbooks/cancel-order), [Cancel Orders](/endpoints/orderbooks/cancel-orders) and [Update Market](/endpoints/orderbooks/update-market) still work then, so you can still cancel orders and halt a market. Each still costs one credit.
+
+Order book data does not count toward the instance's storage, and no order book request is refused for storage.
+
+On Free, an instance can create 1 market, lending and seller financing markets included. A closed order book market does not count. Past that [Create Market](/endpoints/orderbooks/create-market) answers `403 PLAN_LIMIT_REACHED`. See [Plans and Limits](/endpoints/plans-and-limits).
+
+## Error codes
+
+| Code | HTTP | Cause |
+|---|---|---|
+| `VALIDATION_ERROR` | `400` | A field is missing, unknown or invalid. `error.field` names it, or is `"body"` for the body as a whole |
+| `NOTHING_TO_AMEND` | `400` | An amendment would change nothing |
+| `INVALID_INSTANCE_ID` | `400` | `instanceId` is sent but is not a single string |
+| `AUTH_REQUIRED` | `401` | The `X-API-Key` header is missing |
+| `AUTH_FAILED` | `401` | The API key is not valid |
+| `CREDIT_LIMIT_EXCEEDED` | `402` | The instance's monthly credits are used up. Cancels and [Update Market](/endpoints/orderbooks/update-market) still work |
+| `PLAN_LIMIT_REACHED` | `403` | The plan's market limit is reached |
+| `SERVICE_NOT_ENABLED` | `403` | The Trading service is not enabled on the instance |
+| `MARKET_NOT_FOUND` | `404` | No market with this ID belongs to your instance |
+| `ORDER_NOT_FOUND` | `404` | No order with this ID exists in this market |
+| `MARKET_EXISTS` | `409` | The instance already has a market for this pair that is not `CLOSED` |
+| `MARKET_HALTED` | `409` | The market is halted |
+| `MARKET_CLOSED` | `409` | The market is closed |
+| `OPEN_ORDER_LIMIT` | `409` | The market holds 50,000 open orders. A new `GTC` or `GTD` order is refused |
+| `ORDER_NOT_OPEN` | `409` | The order is no longer resting |
+| `POST_ONLY_WOULD_CROSS` | `409` | An amendment would make a post-only order trade |
+| `QUANTITY_NOT_ABOVE_FILLED` | `409` | The new quantity is not above the filled quantity |
+| `ROUTE_RETIRED` | `410` | The route is one of the retired order book routes. Use `/orderbooks/api` |
+| `RATE_LIMIT_EXCEEDED` | `429` | A rate limit is reached. Retry after `Retry-After` |
+| `WAITERS_LIMIT` | `429` | Too many waiting event requests. Retry after `Retry-After`, or without `wait` |
+| `INTERNAL_ERROR` | `500` | An unexpected failure, so a write's outcome is unknown. Quote `metadata.requestId` to support |
+| `ENGINE_BUSY` | `503` | The market's queue is full or the engine is at capacity. Nothing was done. Retry after `Retry-After` |
+| `ENGINE_RETRY` | `503` | The outcome is unknown. Resend an order after `Retry-After` with the same `clientOrderId`. For any other call, read the order or market before you retry |

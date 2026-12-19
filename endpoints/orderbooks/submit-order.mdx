@@ -1,0 +1,198 @@
+---
+title: 'Submit Order'
+api: 'POST /orderbooks/api/markets/{marketId}/orders'
+description: 'Send an order to a market and match it against the book'
+---
+
+Matches the order against the book and returns it with the trades it made. What is left of a `LIMIT` `GTC` or `GTD` order rests on the book. See [Order types and time in force](/endpoints/orderbooks/introduction#order-types-and-time-in-force).
+
+<Warning>
+  The engine checks no balance and no eligibility. Make sure the account can pay or deliver before you submit, and settle every `TRADE` yourself. See [Events feed](/endpoints/orderbooks/introduction#events-feed).
+</Warning>
+
+A new order answers `201`, also when the book rejects it: read `order.status`. A post-only order whose price crosses the best opposite price, and a `FOK` order that cannot fill completely, come back as `REJECTED` with the reason in `order.reason`. A `GTD` order whose `expiresAt` passed before it reached the book comes back `REJECTED` with reason `EXPIRED` and trades nothing.
+
+A market holds at most 50,000 open orders. When it is full, a new `GTC` or `GTD` order answers `409 OPEN_ORDER_LIMIT` and nothing is stored. When the engine is at capacity, it answers `503 ENGINE_BUSY`. `IOC`, `FOK` and `MARKET` orders still work in both cases, see [Ordering and durability](/endpoints/orderbooks/introduction#ordering-and-durability).
+
+A `clientOrderId` this account already used in the market, on an open order or one created in the last 24 hours, answers `200` with the stored order and `duplicate: true`. Nothing new is matched, and the body is not compared with the first. The stored order comes back even when the body would now be refused, such as an `expiresAt` that has passed since. After a timeout, a dropped connection or any `5xx`, send the same body with the same `clientOrderId`. See [Idempotency](/endpoints/orderbooks/introduction#idempotency).
+
+## Path Parameters
+
+<ParamField path="marketId" type="string" required>The market's `id`, a UUID. Any other value answers `404 MARKET_NOT_FOUND`.</ParamField>
+
+## Body Parameters
+
+<ParamField body="clientOrderId" type="string" required>
+  Your ID for this order, 1 to 64 characters from `A-Z`, `a-z`, `0-9` and `. _ : -`. Unique per account in the market.
+</ParamField>
+
+<ParamField body="accountId" type="string" required>
+  Your reference for the trader, 1 to 64 characters from `A-Z`, `a-z`, `0-9` and `. _ : -`. Never a name or an e-mail address.
+</ParamField>
+
+<ParamField body="side" type="string" required>
+  `BUY` or `SELL`.
+</ParamField>
+
+<ParamField body="type" type="string" default="LIMIT">
+  `LIMIT` or `MARKET`.
+</ParamField>
+
+<ParamField body="timeInForce" type="string">
+  For `LIMIT`: `GTC`, `GTD`, `IOC` or `FOK`, default `GTC`. For `MARKET`: `IOC` or `FOK`, default `IOC`.
+</ParamField>
+
+<ParamField body="price" type="string">
+  Required for `LIMIT` and refused for `MARKET`. A positive multiple of the market's `tickSize`.
+</ParamField>
+
+<ParamField body="quantity" type="string" required>
+  A positive multiple of `lotSize`, at least `minQuantity` and at most `maxQuantity` when the market sets one.
+</ParamField>
+
+<ParamField body="postOnly" type="boolean" default="false">
+  Rest only, never trade on arrival. Only for `LIMIT` with `GTC` or `GTD`. A price that crosses the best opposite price is rejected, also against the same account's order.
+</ParamField>
+
+<ParamField body="selfTradePrevention" type="string" default="CANCEL_TAKER">
+  `CANCEL_TAKER`, `CANCEL_MAKER` or `CANCEL_BOTH`. See [Accounts and self-trade prevention](/endpoints/orderbooks/introduction#accounts-and-self-trade-prevention).
+</ParamField>
+
+<ParamField body="expiresAt" type="string">
+  Required for `GTD` and refused otherwise. ISO 8601 with a time zone, at least 1 second and at most 366 days ahead. The order expires then, also while the market is `HALTED`.
+</ParamField>
+
+An unknown field answers `VALIDATION_ERROR` naming it.
+
+## Response Fields
+
+<ResponseField name="data" type="object">
+  <Expandable>
+    <ResponseField name="order" type="object">The order as stored. See [Get Order](/endpoints/orderbooks/get-order) for each field.</ResponseField>
+    <ResponseField name="fills" type="array">
+      The trades this request made, in order. Empty when nothing traded.
+      <Expandable>
+        <ResponseField name="sequence" type="string">The sequence of the `TRADE` event.</ResponseField>
+        <ResponseField name="price" type="string">The trade price, the price of the resting order.</ResponseField>
+        <ResponseField name="quantity" type="string">The traded quantity.</ResponseField>
+        <ResponseField name="makerOrderId" type="string">The resting order's `id`.</ResponseField>
+        <ResponseField name="makerAccountId" type="string">The resting order's `accountId`.</ResponseField>
+        <ResponseField name="makerClientOrderId" type="string">The resting order's `clientOrderId`.</ResponseField>
+        <ResponseField name="createdAt" type="string">ISO 8601 timestamp.</ResponseField>
+      </Expandable>
+    </ResponseField>
+    <ResponseField name="duplicate" type="boolean">`true` when the `clientOrderId` was already used and the stored order came back. `fills` is empty then.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+<RequestExample>
+```bash cURL
+curl -X POST "https://api.trusset.org/orderbooks/api/markets/{marketId}/orders" \
+  -H "X-API-Key: trusset_your_key_here" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "clientOrderId": "ord-20261218-0001",
+    "accountId": "acct-1042",
+    "side": "BUY",
+    "type": "LIMIT",
+    "price": "101.25",
+    "quantity": "50"
+  }'
+```
+```typescript TypeScript
+const res = await fetch(`https://api.trusset.org/orderbooks/api/markets/${marketId}/orders`, {
+  method: 'POST',
+  headers: {
+    'X-API-Key': 'trusset_your_key_here',
+    'Content-Type': 'application/json'
+  },
+  body: JSON.stringify({
+    clientOrderId: 'ord-20261218-0001',
+    accountId: 'acct-1042',
+    side: 'BUY',
+    type: 'LIMIT',
+    price: '101.25',
+    quantity: '50'
+  })
+});
+const { data } = await res.json();
+const { order, fills, duplicate } = data;
+```
+</RequestExample>
+
+<ResponseExample>
+```json Response
+{
+  "success": true,
+  "data": {
+    "order": {
+      "id": "9b2e4f10-6c3a-4d8e-b1f7-2a5c9e0d4b63",
+      "marketId": "3f6c2a9e-8b1d-4c7e-9a52-1d0e7b4f6a21",
+      "clientOrderId": "ord-20261218-0001",
+      "accountId": "acct-1042",
+      "side": "BUY",
+      "type": "LIMIT",
+      "timeInForce": "GTC",
+      "price": "101.25",
+      "quantity": "50",
+      "filledQuantity": "30",
+      "remainingQuantity": "20",
+      "status": "PARTIALLY_FILLED",
+      "reason": null,
+      "postOnly": false,
+      "selfTradePrevention": "CANCEL_TAKER",
+      "expiresAt": null,
+      "sequence": "1042",
+      "createdAt": "2026-12-18T14:31:07.215Z",
+      "updatedAt": "2026-12-18T14:31:07.215Z"
+    },
+    "fills": [
+      {
+        "sequence": "1042",
+        "price": "101.2",
+        "quantity": "30",
+        "makerOrderId": "c41d7a2b-0e95-4f3c-8a16-7d2b9e5f0c84",
+        "makerAccountId": "acct-0007",
+        "makerClientOrderId": "q-889",
+        "createdAt": "2026-12-18T14:31:07.215Z"
+      }
+    ],
+    "duplicate": false
+  },
+  "error": null,
+  "metadata": {
+    "requestId": "550e8400-e29b-41d4-a716-446655440000",
+    "timestamp": "2026-12-18T14:31:07.240Z",
+    "instanceId": "inst_abc123"
+  }
+}
+```
+```json Error - Invalid Price
+{
+  "success": false,
+  "data": null,
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "price must be a multiple of the tick size.",
+    "field": "price"
+  },
+  "metadata": {
+    "requestId": "550e8400-e29b-41d4-a716-446655440000",
+    "timestamp": "2026-12-18T14:31:07.240Z",
+    "instanceId": "inst_abc123"
+  }
+}
+```
+</ResponseExample>
+
+## Error Codes
+
+| Code | HTTP | Cause |
+|---|---|---|
+| `VALIDATION_ERROR` | `400` | A field is missing, unknown or invalid. `error.field` names it. Nothing is stored |
+| `MARKET_NOT_FOUND` | `404` | No market with this ID belongs to your instance |
+| `MARKET_HALTED` | `409` | The market is halted. Nothing is stored, so the `clientOrderId` stays free |
+| `MARKET_CLOSED` | `409` | The market is closed |
+| `OPEN_ORDER_LIMIT` | `409` | The market holds 50,000 open orders. Nothing is stored, so the `clientOrderId` stays free |
+| `ENGINE_BUSY` | `503` | The market's queue is full, or the engine is at capacity. Nothing was done. Retry after `Retry-After` |
+| `ENGINE_RETRY` | `503` | The outcome is unknown. Resend the same body with the same `clientOrderId` after `Retry-After` |

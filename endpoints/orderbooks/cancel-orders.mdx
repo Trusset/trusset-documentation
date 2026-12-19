@@ -1,0 +1,102 @@
+---
+title: 'Cancel Orders'
+api: 'POST /orderbooks/api/markets/{marketId}/orders/cancel'
+description: 'Cancel every resting order of a market, of one account, or of one side'
+---
+
+Cancels the resting orders that match the filters, in one step. Each gets reason `MASS_CANCEL` and its own `ORDER_CANCELLED` event. An empty body or `{}` cancels every resting order of the market, of every account.
+
+It works while the market is `HALTED` and when the instance's credits are used up. A repeat finds nothing left to cancel, except orders placed since the first call.
+
+<Warning>
+  An explicit `null` for `accountId` or `side` is refused with `VALIDATION_ERROR`. A filter left `undefined` is different: `JSON.stringify` drops it, so the body becomes `{}` and every order of the market is cancelled. Build the body from the filters you have set, and send `{}` only on purpose.
+</Warning>
+
+```typescript
+const filter: { accountId?: string; side?: 'BUY' | 'SELL' } = {};
+if (accountId) filter.accountId = accountId;
+if (side) filter.side = side;
+if (Object.keys(filter).length === 0 && !cancelWholeMarket) {
+  throw new Error('No filter set. Not cancelling the whole market.');
+}
+const body = JSON.stringify(filter);
+```
+
+## Path Parameters
+
+<ParamField path="marketId" type="string" required>The market's `id`, a UUID. Any other value answers `404 MARKET_NOT_FOUND`.</ParamField>
+
+## Body Parameters
+
+<ParamField body="accountId" type="string">
+  Only the orders of this account. Leave it out for every account. `null` is refused.
+</ParamField>
+
+<ParamField body="side" type="string">
+  `BUY` or `SELL`. Only the orders on this side. Leave it out for both sides. `null` is refused.
+</ParamField>
+
+An unknown field answers `VALIDATION_ERROR` naming it. Send the filters as a JSON body with `Content-Type: application/json`. A filter in the query string, or a body of another content type, is refused with `VALIDATION_ERROR` and nothing is cancelled.
+
+## Response Fields
+
+<ResponseField name="data" type="object">
+  <Expandable>
+    <ResponseField name="cancelled" type="array">The `id` of each cancelled order. Empty when none matched.</ResponseField>
+    <ResponseField name="count" type="integer">The number of cancelled orders.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+<RequestExample>
+```bash cURL
+curl -X POST "https://api.trusset.org/orderbooks/api/markets/{marketId}/orders/cancel" \
+  -H "X-API-Key: trusset_your_key_here" \
+  -H "Content-Type: application/json" \
+  -d '{"accountId": "acct-0007", "side": "SELL"}'
+```
+```typescript TypeScript
+const res = await fetch(
+  `https://api.trusset.org/orderbooks/api/markets/${marketId}/orders/cancel`,
+  {
+    method: 'POST',
+    headers: {
+      'X-API-Key': 'trusset_your_key_here',
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({ accountId: 'acct-0007', side: 'SELL' })
+  }
+);
+const { data } = await res.json();
+const { cancelled, count } = data;
+```
+</RequestExample>
+
+<ResponseExample>
+```json Response
+{
+  "success": true,
+  "data": {
+    "cancelled": [
+      "c41d7a2b-0e95-4f3c-8a16-7d2b9e5f0c84",
+      "5e8a0f3d-2b71-4c96-9d4e-0a6f1b7c3e25"
+    ],
+    "count": 2
+  },
+  "error": null,
+  "metadata": {
+    "requestId": "550e8400-e29b-41d4-a716-446655440000",
+    "timestamp": "2026-12-18T14:55:00.000Z",
+    "instanceId": "inst_abc123"
+  }
+}
+```
+</ResponseExample>
+
+## Error Codes
+
+| Code | HTTP | Cause |
+|---|---|---|
+| `VALIDATION_ERROR` | `400` | `accountId` or `side` is `null` or invalid, or a field is unknown. `error.field` names it |
+| `MARKET_NOT_FOUND` | `404` | No market with this ID belongs to your instance |
+| `ENGINE_BUSY` | `503` | The market's queue is full, or the engine is at capacity and cannot load the market. Nothing changed. Retry after `Retry-After` |
+| `ENGINE_RETRY` | `503` | The outcome is unknown. Send the request again after `Retry-After` |
