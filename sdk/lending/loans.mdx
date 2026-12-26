@@ -28,6 +28,20 @@ console.log(loan.loanId, loan.positionId, loan.paidTo, loan.vaultDraws, loan.tra
 
 `collateralAmount` is in the collateral token's units and `borrowAmount` in the settlement token's, both as decimal strings. When the API sends no gas limit, as for `openLoan` today, the SDK sets one at 1.5 times the signer's own estimate. A market that charges an opening fee pays out the borrow amount less the fee, and the loan owes the full amount.
 
+On a market with several collateral tokens, `collateralTokenAddress` names the token the loan stands on. Without it the loan uses the first token. The token stays the same for the life of the loan.
+
+```typescript
+const loan = await trusset.lending.loans.open(marketId, {
+  collateralTokenAddress: secondToken,
+  collateralAmount: '1000',
+  borrowAmount: '500',
+}, { signer: borrower })
+
+console.log(loan.collateralTokenSymbol, loan.collateralDecimals)
+```
+
+A token still in its notice period answers `COLLATERAL_NOT_OPEN`, and one closed to new credit `COLLATERAL_CLOSED`.
+
 To recover from the warning above, confirm with the hash the error carries:
 
 ```typescript
@@ -145,7 +159,7 @@ const released = await trusset.lending.loans.withdrawCollateral(marketId, { loan
 console.log(released.amount, released.escrowed, released.escrowedAmount)
 ```
 
-The API refuses a withdrawal that would leave the debt above what the remaining collateral supports at the collateral factor, with `WOULD_BREACH_HEALTH_FACTOR`. That bound is stricter than the contract's, which measures at the liquidation threshold. `FREEZE` markets unfreeze the released tokens in place, and `CUSTODY` markets transfer them back to the borrower.
+The API refuses a withdrawal that would leave the debt above what the remaining collateral supports at the token's liquidation threshold, with `WOULD_BREACH_HEALTH_FACTOR`. The market contract applies the same bound. `FREEZE` markets unfreeze the released tokens in place, and `CUSTODY` markets transfer them back to the borrower.
 
 ## Repay a loan
 
@@ -239,6 +253,37 @@ console.log(repaid.loanClosed)
 
 Confirming with an approval's hash answers `TX_WRONG_TARGET`. On every mode, `walletPrompts.label` and `walletPrompts.why` say what the wallet will ask for and why. Show both before the first signature.
 
+## Repay with collateral
+
+<Warning>
+  Interest accrues until the sale runs, so an amount that only covers today's debt can leave a small part of the loan open. To close a loan, quote with `full: true` and sell the amount the quote returns.
+</Warning>
+
+A borrower can sell the loan's own collateral to the lender's sale recipient and repay with the proceeds, in one transaction. The sale runs at the sale recipient's standing repay bid. It is not a liquidation and carries no penalty. Only the wallet that opened the loan can sell. Repaying with collateral is off until the router administrator [switches it on](/sdk/lending/liquidations#let-borrowers-repay-with-collateral).
+
+Quote first. The quote takes exactly one of `collateralAmount`, `repayAmount` and `full: true`, and signs nothing.
+
+```typescript
+const quote = await trusset.lending.loans.quoteRepayWithCollateral(marketId, { loanId, full: true, slippageBps: 50 })
+
+if (quote.open && quote.collateralAmount && quote.minProceeds?.amount) {
+  const repaid = await trusset.lending.loans.repayWithCollateral(marketId, {
+    loanId,
+    collateralAmount: quote.collateralAmount,
+    minProceeds: quote.minProceeds.amount,
+  }, { signer: borrower })
+  console.log(repaid.loanClosed, repaid.collateralSold, repaid.proceeds, repaid.surplusToBorrower)
+} else {
+  console.log(quote.code, quote.reason)
+}
+```
+
+`open: false` is an answer, not an error. `code` and `reason` name the first thing that blocks the sale, and `gates` lists every check. `minProceeds` is the least the borrower accepts, and the market refuses a sale that would pay less. Send `minProceeds` or `slippageBps`, not both.
+
+The sale needs a current price. When `quote.priceStep` reads `required: true` and `possible: true`, pass a `signedPrice` from [`oracle.signPrice`](/sdk/lending/oracle#sign-a-price-for-one-transaction) to the quote and to the repayment. The price update is then the first of two transactions.
+
+`surplus` is the proceeds above the debt, and `surplusToBorrower` is what the borrower received. When the loan was liquidated before, the surplus first pays what the pool, the insurance fund and the penalties of those seizures still lack, and it is held while one of their sales is open. `surplusHeld` then carries what the credit desk holds for the loan, and `quote.warnings` names `LIQUIDATIONS_COME_FIRST` in advance. When the settlement token refuses the transfer to the borrower, the result carries `surplusEscrowed: true` and the borrower collects it with `claimSurplus`.
+
 ## Close a debt-free loan
 
 <Warning>
@@ -261,7 +306,7 @@ A loan with any balance left answers `DEBT_OUTSTANDING`, and the message states 
   A claim repeats the transfer the token refused. While that restriction stands, the claim reverts after the holder has paid gas. Lift the restriction on the holder's address first. `getByLoanId` names what the collateral token currently blocks in its `compliance` block.
 </Warning>
 
-Two balances can wait for a borrower. Escrowed collateral is held by a `CUSTODY` market's adapter in the collateral token, after a blocked return. A realization surplus is held by the market itself in the settlement token, after a liquidation paid out more than the debt plus its penalty and the payout was refused. Both are per holder and cover every loan of that address on the market.
+Two balances can wait for a borrower. Escrowed collateral is held by a `CUSTODY` market's adapter in the collateral token, after a blocked return. A surplus is held by the market itself in the settlement token, after a sale of collateral left money for the borrower and the token refused the payout. Escrowed collateral is per holder and collateral token. The surplus is per holder and covers every loan of that address on the market.
 
 ```typescript
 const holderAddress = await holder.getAddress()
@@ -273,7 +318,7 @@ if (BigInt(escrow.escrowedCollateralRaw) > 0n) {
 }
 ```
 
-The claim pays out the escrow of the wallet that signs it, so the holder must sign. With `{ signer }` the SDK names the signer as `holderAddress`, and the API refuses a claim the token still blocks with `COLLATERAL_TRANSFER_RESTRICTED` instead of handing back a transaction that reverts. A `FREEZE` market never escrows collateral and answers `NOT_CUSTODY_MODE`.
+The claim pays out the escrow of the wallet that signs it, so the holder must sign. With `{ signer }` the SDK names the signer as `holderAddress`, and the API refuses a claim the token still blocks with `COLLATERAL_TRANSFER_RESTRICTED` instead of handing back a transaction that reverts. A `FREEZE` market never escrows collateral and answers `NOT_CUSTODY_MODE`. Both calls answer for the first collateral token. For another one pass `{ collateralTokenAddress }`, as the last argument of the read and in the input of the claim.
 
 ```typescript
 const holderAddress = await holder.getAddress()
@@ -301,7 +346,7 @@ if (payouts.passThrough && Number(payouts.claimable) + Number(payouts.pendingAtS
 }
 ```
 
-The claim pays the wallet that signs it, or `to` when given. A market deployed without payouts answers `passThrough: false` on the read and `NO_PAYOUT_PASS_THROUGH` on the claim. `harvestPayouts(marketId, { signer })` credits what the payout source owes the adapter without paying anyone; any wallet may sign it.
+The claim pays the wallet that signs it, or `to` when given. A market deployed without payouts answers `passThrough: false` on the read and `NO_PAYOUT_PASS_THROUGH` on the claim. `harvestPayouts(marketId, { signer })` credits what the payout source owes the adapter without paying anyone; any wallet may sign it. `payouts`, `claimPayouts` and `harvestPayouts` take `collateralTokenAddress` for a token other than the first.
 
 ## Read loans and positions
 
@@ -320,8 +365,10 @@ console.log(positions.length, position.status, position.healthFactor, loan.activ
 | `list` | Every position of the market, newest first, each with its five latest transactions | No pagination. Live figures for the first 50 open positions, stored values beyond |
 | `get` | One position with live figures and its full transaction history | `status` comes from the record. A loan repaid without a confirm can read `ACTIVE` until the next reconciliation |
 | `getByLoanId` | The loan straight from the market contract, with its term and a `compliance` block | Use it for payoff quotes, health checks and liquidation decisions |
-| `byWallet` | Every open loan of one address, and the loans that pay it as payee | An empty list also comes back when the chain read failed |
+| `byWallet` | Every open loan of one address, and the loans that pay it as payee | A failed read answers `LOAN_STATE_UNAVAILABLE` with a 503, never a shorter list |
 | `collateral` | One address's total collateral across its open loans | The figure the per-borrower cap is checked against |
+
+Every loan, position and transaction names its token in `collateralTokenAddress`, `collateralTokenSymbol` and `collateralDecimals`.
 
 `compliance.restricted: null` means the collateral token did not answer enough probes to establish its state. Treat it as unknown, never as unrestricted.
 
@@ -365,6 +412,8 @@ The SDK allows the statement 120 seconds, because the API assembles it at reques
 | `close` | [Close Loan](/endpoints/lending/close-loan) |
 | `permitQuote` | [Get Permit Quote](/endpoints/lending/get-permit-quote) |
 | `repay` | [Repay Loan](/endpoints/lending/repay) |
+| `quoteRepayWithCollateral` | [Quote Repay with Collateral](/endpoints/lending/quote-repay-with-collateral) |
+| `repayWithCollateral` | [Repay with Collateral](/endpoints/lending/repay-with-collateral) |
 | `claimEscrowedCollateral` | [Claim Escrowed Collateral](/endpoints/lending/claim-escrowed-collateral) |
 | `claimSurplus` | [Claim Surplus](/endpoints/lending/claim-surplus) |
 | `claimPayouts` | [Claim Payouts](/endpoints/lending/claim-payouts) |

@@ -20,7 +20,7 @@ export const WriteFlow = () => {
   );
 };
 
-export const InterestSplit = ({ currency = 'USDC' }) => {
+export const InterestSplit = ({ currency = 'EURC' }) => {
   const [amount, setAmount] = useState('1000');
   const [fundRate, setFundRate] = useState('0');
 
@@ -80,7 +80,7 @@ export const InterestSplit = ({ currency = 'USDC' }) => {
   );
 };
 
-export const HealthFactor = ({ currency = 'USDC' }) => {
+export const HealthFactor = ({ currency = 'EURC' }) => {
   const [collateral, setCollateral] = useState('25000');
   const [debt, setDebt] = useState('15000');
   const [factor, setFactor] = useState('70');

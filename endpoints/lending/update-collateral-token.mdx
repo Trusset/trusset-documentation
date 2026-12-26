@@ -1,0 +1,208 @@
+---
+title: 'Update Collateral Token'
+api: 'POST /lending-external-securities-v2/api/markets/{marketId}/collateral-tokens/{tokenAddress}/config'
+description: 'Change the loan to value, the liquidation terms or the caps of a further collateral token'
+---
+
+Builds the transaction that sets the risk terms of one further collateral token, and confirms it with `txHash`. Send only the fields you want to change. The call reads the token's current terms and keeps the others.
+
+The first token of the desk is part of the market configuration. Change its terms with [Update Market Config](/endpoints/lending/update-config). This route refuses it with `FIRST_COLLATERAL_TOKEN`.
+
+The transaction needs `ISSUER_ROLE` on the market, or the `setCollateralConfig` [function permission](/endpoints/lending/set-permissions).
+
+<Warning>
+  Lowering `liquidationThreshold` puts loans on this token at risk that were healthy a moment earlier. While the market has an open loan or an open liquidation, one call moves the threshold by at most 10 percentage points. It moves at most once every 24 hours. Both limits count for each token on its own. The debt that switches them on is that of the whole desk.
+</Warning>
+
+## Close a Token for New Credit
+
+Send `collateralFactor: 0`. Nobody can then open or increase a loan against the token. Open loans stay as they are: they can be repaid, topped up with collateral, and liquidated on the same threshold. `open` on [List Collateral Tokens](/endpoints/lending/list-collateral-tokens) stays `true`, because it only tells whether the notice period is over. Raise the factor again to reopen the token. There is no further notice period.
+
+Once no loan stands on the token, [Remove Collateral Token](/endpoints/lending/remove-collateral-token) takes it off the desk.
+
+## Path Parameters
+
+<ParamField path="marketId" type="string" required>The market's record ID, as `id` on [List Markets](/endpoints/lending/list-markets), not its contract address. See [Market IDs](/endpoints/lending/list-markets#market-ids).</ParamField>
+
+<ParamField path="tokenAddress" type="string" required>The collateral token, as `tokenAddress` on [List Collateral Tokens](/endpoints/lending/list-collateral-tokens).</ParamField>
+
+## Body Parameters
+
+At least one of the five terms is required when building calldata.
+
+<ParamField body="collateralFactor" type="integer">Maximum loan to value for new borrowing, in basis points. 0 to 9000. `0` closes the token for new credit.</ParamField>
+
+<ParamField body="liquidationThreshold" type="integer">Loan to value at which a loan becomes liquidatable, in basis points. At most 9500, and greater than `collateralFactor`.</ParamField>
+
+<ParamField body="liquidationPenalty" type="integer">Penalty on liquidated debt, in basis points. 0 to 5000.</ParamField>
+
+<ParamField body="maxTotalCollateral" type="string">Cap on the pledged amount across the desk, as a decimal string in token units. `"0"` means uncapped.</ParamField>
+
+<ParamField body="maxUserCollateral" type="string">Cap on the pledged amount per borrower, as a decimal string in token units. `"0"` means uncapped.</ParamField>
+
+<ParamField body="signerAddress" type="string">The wallet you intend to sign with. It must be a verified wallet of your instance. The transaction is then checked for this wallet before it is handed out.</ParamField>
+
+<ParamField body="txHash" type="string">Hash of the transaction you broadcast for this operation. Send it to confirm the transaction and record the result. Omit it to receive the calldata.</ParamField>
+
+The body is strict. A field that is not listed here is refused with `VALIDATION_ERROR`.
+
+## Response Fields
+
+The calldata response:
+
+<ResponseField name="data" type="object">
+  <Expandable>
+    <ResponseField name="action" type="string">`SIGN_TRANSACTION`.</ResponseField>
+    <ResponseField name="transaction" type="object">Unsigned `setCollateralConfig` transaction, `{ to, data, value, chainId }`, addressed to the market.</ResponseField>
+    <ResponseField name="functionName" type="string">`setCollateralConfig`.</ResponseField>
+    <ResponseField name="requiredRole" type="string">`ISSUER_ROLE`.</ResponseField>
+    <ResponseField name="heldByThisInstance" type="boolean | null">`true` when a wallet of your instance can sign, `false` when none can, `null` when that could not be read. A `false` means another party has to sign.</ResponseField>
+    <ResponseField name="signerAddress" type="string | null">The wallet of your instance that can sign, or the one you sent.</ResponseField>
+    <ResponseField name="note" type="string | null">Why no wallet of your instance can sign, when that is the case.</ResponseField>
+    <ResponseField name="tokenAddress" type="string">Token contract, lowercased.</ResponseField>
+    <ResponseField name="config" type="object">All five terms as the transaction sets them, the unchanged ones included. The first three in basis points, the caps in token units.</ResponseField>
+    <ResponseField name="warnings" type="array">One sentence when `collateralFactor` is `0`. Empty otherwise.</ResponseField>
+    <ResponseField name="confirmWith" type="object">`{ endpoint, field }`: this route, `txHash` as the field.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+The confirmed response carries `txHash`, `signedBy`, `appliedConfig` and `collateralToken`. `appliedConfig` holds the five terms as the contract emitted them: the first three as fractions of `1e18`, the caps in the token's smallest unit. `collateralToken` is the token as [List Collateral Tokens](/endpoints/lending/list-collateral-tokens) returns it, with the live fields `null`. The change is written to the audit log as `LENDING_COLLATERAL_CONFIG_UPDATED`.
+
+<RequestExample>
+```bash cURL
+curl -X POST "https://api.trusset.org/lending-external-securities-v2/api/markets/{marketId}/collateral-tokens/0x4edb883598e5dbd5b78810b0d084e4311e33e596/config" \
+  -H "X-API-Key: trusset_your_key_here" \
+  -H "Content-Type: application/json" \
+  -d '{"collateralFactor": 0}'
+```
+```typescript TypeScript
+const url = `https://api.trusset.org/lending-external-securities-v2/api/markets/${marketId}/collateral-tokens/${tokenAddress}/config`;
+const headers = { 'X-API-Key': 'trusset_your_key_here', 'Content-Type': 'application/json' };
+
+const build = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ collateralFactor: 0 }) });
+const { data: calldata } = await build.json();
+
+const tx = await wallet.sendTransaction(calldata.transaction);
+await tx.wait();
+
+const confirm = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ txHash: tx.hash }) });
+const { data } = await confirm.json();
+```
+</RequestExample>
+
+<ResponseExample>
+```json Calldata Response
+{
+  "success": true,
+  "data": {
+    "action": "SIGN_TRANSACTION",
+    "transaction": {
+      "to": "0x70a0e25c7b768b87e658348b3b577678a173e038",
+      "data": "0x...",
+      "chainId": 11155111,
+      "value": "0"
+    },
+    "functionName": "setCollateralConfig",
+    "requiredRole": "ISSUER_ROLE",
+    "requiredSigner": null,
+    "heldByThisInstance": true,
+    "signerAddress": "0x1234f9a07c6b53d81e2a4f70c9b385d6014a7e52",
+    "note": null,
+    "heldBy": "ROLE",
+    "tokenAddress": "0x4edb883598e5dbd5b78810b0d084e4311e33e596",
+    "config": {
+      "collateralFactor": "0",
+      "liquidationThreshold": "8000",
+      "liquidationPenalty": "500",
+      "maxTotalCollateral": "10000.0",
+      "maxUserCollateral": "0.0"
+    },
+    "warnings": [
+      "A collateral factor of 0 closes NORD32 to new credit. Open loans on it stay as they are."
+    ],
+    "confirmWith": {
+      "endpoint": "POST /lending-external-securities-v2/api/markets/cmssh7p1k0001cghxq2m4v8rz/collateral-tokens/0x4edb883598e5dbd5b78810b0d084e4311e33e596/config",
+      "field": "txHash"
+    }
+  }
+}
+```
+```json Confirmed Response
+{
+  "success": true,
+  "data": {
+    "txHash": "0xdd237d81b35cfd0045e4f7bc7ccedb15d34a5384a7ec63e1dc0a46e9812dd004",
+    "signedBy": "0x1234f9a07c6b53d81e2a4f70c9b385d6014a7e52",
+    "appliedConfig": {
+      "collateralFactor": "0",
+      "liquidationThreshold": "800000000000000000",
+      "liquidationPenalty": "50000000000000000",
+      "maxTotalCollateral": "10000000000000000000000",
+      "maxUserCollateral": "0"
+    },
+    "collateralToken": {
+      "tokenAddress": "0x4edb883598e5dbd5b78810b0d084e4311e33e596",
+      "name": "Nordwind Green Bond 2032",
+      "symbol": "NORD32",
+      "isin": "DE000A4NRD35",
+      "decimals": 18,
+      "first": false,
+      "oracleAddress": "0x9441eb7760e0984b5beac1d34d7e55641136d2d7",
+      "adapterAddress": "0xd9af4e619b3db4a751cc80ea936c21761bcf0620",
+      "tradingVenueAddress": null,
+      "externalOracleFeed": null,
+      "collateralFactor": "0",
+      "liquidationThreshold": "8000",
+      "liquidationBonus": "500",
+      "maxTotalCollateral": "10000.0",
+      "maxUserCollateral": "0.0",
+      "totalCollateral": null,
+      "price": null,
+      "priceUpdatedAt": null,
+      "priceStale": null,
+      "signerAuthorized": null,
+      "listed": true,
+      "open": true,
+      "opensAt": "2026-10-19T09:14:24.000Z",
+      "listedTxHash": "0x6227e99b453b78d093e5f6c96104abc3714830ea8ae4ba61d9823e80e96385f5"
+    }
+  }
+}
+```
+```json Error - First Token
+{
+  "success": false,
+  "error": {
+    "code": "FIRST_COLLATERAL_TOKEN",
+    "message": "ACME is the first token of this desk. It cannot be removed, and its risk terms are part of the market configuration.",
+    "details": { "tokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f" }
+  }
+}
+```
+</ResponseExample>
+
+## Error Codes
+
+| Code | HTTP | Cause |
+|---|---|---|
+| `VALIDATION_ERROR` | `400` | No term was sent, a term is malformed, `tokenAddress` is not an address, or the body carries a field that is not listed on this page |
+| `INVALID_CONFIG` | `400` | The resulting terms break a bound: `collateralFactor` above 9000, `liquidationThreshold` above 9500 or not greater than `collateralFactor`, or `liquidationPenalty` above 5000 |
+| `CONFIG_CHANGE_TOO_LARGE` | `400` | `liquidationThreshold` moves by more than 1000 while a loan or liquidation is open on the market. `details` carries `thresholdStep` and `currentLiquidationThresholdBps` |
+| `NO_MARKET_ADDRESS` | `400` | The market has no on-chain address recorded |
+| `MISSING_MARKET_ID` | `400` | `marketId` is longer than 100 characters |
+| `TX_WRONG_ARGS` | `400` | The confirmed transaction did not change this token on this market |
+| `SIGNER_NOT_AUTHORIZED` | `403` | `signerAddress` is not a verified wallet of your instance, or the wallet may not sign this step |
+| `MARKET_NOT_FOUND` | `404` | No market with this ID on your instance. See [Market IDs](/endpoints/lending/list-markets#market-ids) |
+| `COLLATERAL_NOT_LISTED` | `404` | The desk does not accept this token, or it was removed after the confirmed transaction |
+| `FIRST_COLLATERAL_TOKEN` | `409` | The token is the first token of the desk. Use [Update Market Config](/endpoints/lending/update-config) |
+| `CONFIG_CHANGE_TOO_SOON` | `409` | `liquidationThreshold` of this token moved less than 24 hours ago, and debt is outstanding |
+| `MARKET_PENDING_CURATOR` | `409` | The market has no lender of record yet |
+| `DESK_UPGRADE_REQUIRED` | `409` | The market runs an implementation that takes one collateral token, so it has no further one. See [Upgrade Market](/endpoints/lending/upgrade-market) |
+| `TX_WOULD_REVERT` | `409` | The network refuses the transaction, so it was not handed out |
+| `COLLATERAL_CONFIG_FAILED` | `500` | The change could not be made and no more specific code applied |
+| `THRESHOLD_STEP_UNREAD` | `503` | `liquidationThreshold` moves by more than 1000, and whether a loan is open could not be read. Nothing was built. Retry shortly |
+| `MARKET_STATE_UNAVAILABLE` | `503` | The market could not be read, or the network does not show the confirmed transaction yet. Send the same request again shortly |
+| `CHAIN_UNAVAILABLE` | `503` | The network did not answer. Retry shortly |
+| `SERVICE_UNAVAILABLE` | `503` | The market's records could not be reached. Retry shortly |
+
+Confirming with `txHash` can also return any [transaction verification error](/endpoints/introduction#confirm-a-transaction).

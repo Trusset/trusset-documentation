@@ -1,0 +1,281 @@
+---
+title: 'Batch Settle Liquidations'
+api: 'POST /lending-external-securities-v2/api/liquidations/batch-settle'
+description: 'Settle up to 20 liquidations of your markets in one call'
+---
+
+Settles several liquidations with their sale proceeds. It builds one approval and one `batchSettleLiquidations` transaction per liquidation router, then confirms each with `txHash`. The market pays the cash of every record out [in the order of every settlement](/endpoints/lending/settle-liquidation#proceeds-distribution), exactly as [Settle Liquidation](/endpoints/lending/settle-liquidation) does for one. The router's `OPERATOR_ROLE` signs.
+
+<Warning>
+  The router skips a record it cannot settle instead of reverting. A batch can therefore succeed on chain while some of its records stay open. Read `skipped` on the confirmed response. A record listed there was not settled, and no cash was taken for it.
+</Warning>
+
+Every market runs its own liquidation router, so liquidations of two markets come back as two batch transactions. Sign all `steps` in order. Then confirm each batch transaction on its own, with the liquidations of that market. A confirm records only what its own transaction settled, and names every other liquidation you sent in `notInTransaction`. Liquidation IDs restart at `1` on every router, so the same ID can name records on both.
+
+A settlement closes the router's record for good. This endpoint therefore refuses the whole batch with `COLLATERAL_UNSOLD` while collateral of one of its records is still on the router. [Withdraw it for sale](/endpoints/lending/withdraw-collateral-for-sale) or [return it to the borrower](/endpoints/lending/return-collateral) first.
+
+## Body Parameters
+
+<ParamField body="liquidations" type="array" required>
+  The liquidations to settle, `1` to `20` entries. List each one once.
+  <Expandable>
+    <ParamField body="liquidationId" type="string" required>Liquidation ID on the market's router.</ParamField>
+    <ParamField body="usdcProceeds" type="string" required>
+      Final proceeds to deposit for this record, as a decimal string in the market's borrow asset. Must be zero or greater, with at most as many decimals as that asset has. Send `"0"` when the proceeds were already deposited through [Report Partial Sale](/endpoints/lending/report-partial-sale), or when the market holds auction cash for the record. The confirm call must carry it too.
+    </ParamField>
+    <ParamField body="marketId" type="string">The market of this liquidation. Defaults to `marketId` beside the list. At most 100 characters.</ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="marketId" type="string">
+  The market of every entry that names none. Without a market, an ID that exists on more than one market of your instance is refused with `AMBIGUOUS_LIQUIDATION_ID`.
+</ParamField>
+
+<ParamField body="signerAddress" type="string">
+  The wallet that will sign. Send it on every build. Omit it to check your instance's primary verified wallet. A wallet needs `OPERATOR_ROLE` on every router of the batch, or the `batchSettleLiquidations` function permission.
+</ParamField>
+
+<ParamField body="txHash" type="string">
+  Hash of a mined `batchSettleLiquidations` transaction, not of an approval. Send it to record the result. Omit it to receive the calldata.
+</ParamField>
+
+## Response Fields
+
+The calldata response:
+
+<ResponseField name="data" type="object">
+  <Expandable>
+    <ResponseField name="success" type="boolean">`true`.</ResponseField>
+    <ResponseField name="action" type="string">`SIGN_TRANSACTIONS`.</ResponseField>
+    <ResponseField name="steps" type="array">For each router an `approve` of the summed proceeds on the borrow asset, then `batchSettleLiquidations`. The approval is left out when the sum is zero. Each step carries `action`, `transaction` and `functionName`, and the approval a `description`.</ResponseField>
+    <ResponseField name="heldBy" type="string">`PERMISSION` when the signer passes through the `batchSettleLiquidations` function permission rather than `OPERATOR_ROLE`, with `permission` beside it. Absent otherwise.</ResponseField>
+    <ResponseField name="warnings" type="array">Present when no `signerAddress` was sent and your instance's primary verified wallet holds less than the proceeds, as on [Settle Liquidation](/endpoints/lending/settle-liquidation#response-fields).</ResponseField>
+  </Expandable>
+</ResponseField>
+
+The confirmed response:
+
+<ResponseField name="data" type="object">
+  <Expandable>
+    <ResponseField name="count" type="integer">How many of the liquidations you sent were settled and recorded.</ResponseField>
+    <ResponseField name="settled" type="array">The liquidation IDs the transaction settled.</ResponseField>
+    <ResponseField name="settlements" type="array">
+      How the market applied the cash, one object per settled record.
+      <Expandable>
+        <ResponseField name="liquidationId" type="string">Router liquidation ID, with the market's own ID in `marketLiquidationId`.</ResponseField>
+        <ResponseField name="proceedsReceived" type="string">Cash the market's record settled over. `null` when the market had already settled or written off its record, in which case the cash counted as late proceeds.</ResponseField>
+        <ResponseField name="routerProceeds" type="string">The router's cumulative proceeds for the record.</ResponseField>
+        <ResponseField name="shortfall" type="string">Principal that neither the sale nor the insurance fund covered. `null` when there is none.</ResponseField>
+        <ResponseField name="debtApplied" type="string">Cash applied to the debt that still stands on the loan. `null` when none.</ResponseField>
+        <ResponseField name="writeOffRecovered" type="string">Cash that recovers debt a seizure of this loan wrote off, or that paid what other liquidations of the loan still lacked. `null` when none.</ResponseField>
+        <ResponseField name="penaltyAboveDebt" type="string">Cash beyond the claim and the penalty of the record that recovers no written-off debt. `null` when none.</ResponseField>
+        <ResponseField name="surplusReturned" type="string">Paid to the borrower by this settlement, once the loan owed nothing. `null` when none.</ResponseField>
+        <ResponseField name="surplusEscrowed" type="string">The same, escrowed for the borrower because the transfer was refused. `null` when none.</ResponseField>
+        <ResponseField name="surplusHeld" type="string">What the credit desk holds for the loan after this settlement, because another sale of the same loan is open. It pays penalties and open debt first and is not yet money of the borrower. Absent when nothing is held.</ResponseField>
+        <ResponseField name="lateProceedsToPool" type="string">What the pool took of late proceeds. `null` otherwise.</ResponseField>
+        <ResponseField name="reserve" type="object">What the market asked the insurance fund for: `requested`, `covered` and `uncovered`. `null` when the fund was not asked.</ResponseField>
+      </Expandable>
+    </ResponseField>
+    <ResponseField name="skipped" type="array">Records the router skipped, each `{ liquidationId, reason, message }`. See [Skipped records](#skipped-records).</ResponseField>
+    <ResponseField name="notInTransaction" type="array">Liquidations you sent that this transaction neither settled nor skipped, each `{ liquidationId, marketId }`. Nothing was recorded for them. Confirm them with their own transaction. Absent when there are none.</ResponseField>
+    <ResponseField name="txHash" type="string">The confirmed transaction.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+## Skipped records
+
+| `reason` | The router skipped the record because | What to do |
+|---|---|---|
+| `NOT_FOUND` | It has no liquidation with this ID | Check the ID and the market |
+| `ALREADY_SETTLED` | It was settled before the batch ran | Nothing |
+| `COLLATERAL_ON_ROUTER` | Part of its collateral is still on the router. The cash you sent for it stayed with the sender | [Withdraw](/endpoints/lending/withdraw-collateral-for-sale) and sell the rest, or [return it to the borrower](/endpoints/lending/return-collateral). Then settle the record again |
+| `WRITE_OFF_RESERVED` | It was sent with zero proceeds after collateral left the router and no sale was reported | Read the record on [Get Pending Liquidations](/endpoints/lending/get-pending-liquidations). Withdraw the collateral and report the sale, or let the record reach [Handle Liquidation Timeout](/endpoints/lending/handle-timeout) |
+| `UNREADABLE` | The reason could not be read | Read the record again shortly |
+
+<RequestExample>
+```bash cURL
+curl -X POST "https://api.trusset.org/lending-external-securities-v2/api/liquidations/batch-settle" \
+  -H "X-API-Key: trusset_your_key_here" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "marketId": "cmssh7p1k0001cghxq2m4v8rz",
+    "liquidations": [
+      { "liquidationId": "14", "usdcProceeds": "21400.00" },
+      { "liquidationId": "15", "usdcProceeds": "15000.00" }
+    ],
+    "signerAddress": "0x4e91a7c05d3b62f18a0c94e7db2358f1c60a4e93"
+  }'
+```
+```typescript TypeScript
+const url = 'https://api.trusset.org/lending-external-securities-v2/api/liquidations/batch-settle';
+const headers = {
+  'X-API-Key': 'trusset_your_key_here',
+  'Content-Type': 'application/json'
+};
+const body = {
+  marketId,
+  liquidations: [
+    { liquidationId: '14', usdcProceeds: '21400.00' },
+    { liquidationId: '15', usdcProceeds: '15000.00' }
+  ],
+  signerAddress: operatorWallet.address
+};
+
+const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });
+const { data, error } = await res.json();
+if (error) throw new Error(`${error.code}: ${error.message}`);
+
+let batchHash = '';
+for (const step of data.steps) {
+  const tx = await operatorWallet.sendTransaction(step.transaction);
+  await tx.wait();
+  batchHash = tx.hash;
+}
+
+const confirmed = await fetch(url, {
+  method: 'POST',
+  headers,
+  body: JSON.stringify({ ...body, txHash: batchHash })
+});
+const { data: batch } = await confirmed.json();
+for (const skip of batch.skipped) console.warn(skip.liquidationId, skip.reason, skip.message);
+```
+</RequestExample>
+
+<ResponseExample>
+```json Calldata Response
+{
+  "success": true,
+  "data": {
+    "success": true,
+    "action": "SIGN_TRANSACTIONS",
+    "steps": [
+      {
+        "action": "SIGN_TRANSACTION",
+        "transaction": {
+          "to": "0xb2144117a024963bf7fbcaad980602c4857fd91a",
+          "data": "0x095ea7b3...",
+          "value": "0",
+          "chainId": 11155111
+        },
+        "functionName": "approve",
+        "description": "Approve the router to pull EURC"
+      },
+      {
+        "action": "SIGN_TRANSACTION",
+        "transaction": {
+          "to": "0x067a3feea46649adad8e31c33b3a4d8774b8d8cf",
+          "data": "0x...",
+          "value": "0",
+          "chainId": 11155111
+        },
+        "functionName": "batchSettleLiquidations"
+      }
+    ]
+  }
+}
+```
+```json Confirmed Response
+{
+  "success": true,
+  "data": {
+    "count": 1,
+    "settled": ["14"],
+    "settlements": [
+      {
+        "liquidationId": "14",
+        "marketLiquidationId": "14",
+        "proceedsReceived": "21400.0",
+        "routerProceeds": "21400.0",
+        "shortfall": null,
+        "debtApplied": null,
+        "writeOffRecovered": null,
+        "penaltyAboveDebt": null,
+        "surplusReturned": null,
+        "surplusEscrowed": null,
+        "lateProceedsToPool": null,
+        "reserve": null
+      }
+    ],
+    "skipped": [
+      {
+        "liquidationId": "15",
+        "reason": "ALREADY_SETTLED",
+        "message": "This liquidation was already settled on the router before the batch ran, so the batch skipped it and nothing changed for it."
+      }
+    ],
+    "txHash": "0x2d7c90e14b3a65f8d1e02c7b49f3a86e5d1c04b7f29e38a6c50d1f47b8e92a3c"
+  }
+}
+```
+```json Error - Duplicate Entry
+{
+  "success": false,
+  "error": {
+    "code": "DUPLICATE_LIQUIDATION",
+    "message": "Liquidation 14 is listed more than once. The router settles a liquidation once, so list it once.",
+    "txHash": null
+  }
+}
+```
+```json Error - Ambiguous ID
+{
+  "success": false,
+  "error": {
+    "code": "AMBIGUOUS_LIQUIDATION_ID",
+    "message": "One or more liquidation ids name a liquidation on more than one market in this instance. Add marketId to each entry.",
+    "candidates": [
+      {
+        "liquidationId": "14",
+        "candidates": [
+          {
+            "marketId": "cmssh7p1k0001cghxq2m4v8rz",
+            "marketAddress": "0x70a0e25c7b768b87e658348b3b577678a173e038",
+            "status": "PENDING",
+            "collateralAmount": "220.0",
+            "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f"
+          },
+          {
+            "marketId": "cmuvtwr29002ds2mft47ye2yl",
+            "marketAddress": "0x5b1f0c8e2a7d93e46b1c8f2a9d04e7a3c6b15f21",
+            "status": "SETTLED",
+            "collateralAmount": "85.0",
+            "collateralTokenAddress": "0x4edb883598e5dbd5b78810b0d084e4311e33e596"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+</ResponseExample>
+
+## Error Codes
+
+Every refusal stops the whole batch. Nothing was built or recorded.
+
+| Code | HTTP | Cause |
+|---|---|---|
+| `VALIDATION_ERROR` | `400` | `liquidations` is empty or holds more than 20 entries, a `usdcProceeds` is not a decimal string or has more decimals than the borrow asset, or a field is malformed. `details` names the field, for example `liquidations.0.usdcProceeds` |
+| `INVALID_ID` | `400` | A `liquidationId` is not spelled as the liquidations list returns it: a whole number without leading zeros, spaces or hex |
+| `AMBIGUOUS_LIQUIDATION_ID` | `400` | An ID exists on more than one market in your instance. `candidates` lists each such ID with its markets. Add `marketId` to the entry |
+| `DUPLICATE_LIQUIDATION` | `400` | Building: a liquidation is listed more than once. A confirm counts it once |
+| `ALREADY_SETTLED` | `400` | One of the liquidations is settled, or it is written off and its router record is closed. The message names it. A confirm call skips the check |
+| `NO_PROCEEDS_COLLECTED` | `400` | Zero was sent for a record, the router holds no proceeds and the market holds no auction cash for it |
+| `INSUFFICIENT_BALANCE` | `400` | `signerAddress` is sent and that wallet holds less of the borrow asset than the batch takes. `details` carries `payer`, `balance`, `required` and `shortfall` |
+| `WALLET_NOT_CONFIGURED` | `400` | No verified wallet is registered on this instance to resolve the signer against |
+| `ROUTER_OPERATOR_ROLE_MISSING` | `400` | The signer lacks `OPERATOR_ROLE` and the `batchSettleLiquidations` permission on a router of the batch. The error carries grant `calldata` |
+| `ROUTER_NOT_CONFIGURED` | `400` | No router could be found for one of the liquidations |
+| `TX_NOT_VERIFIED` | `400` | The confirmed transaction does not target a router of these liquidations |
+| `BATCH_SETTLE_TX_REVERTED` | `400` | The batch could not be prepared or recorded, for example because a chain read failed. `error.txHash` carries the hash when one exists |
+| `LIQUIDATION_NOT_FOUND` | `404` | One of the liquidations does not exist on your instance. The message names it |
+| `COLLATERAL_UNSOLD` | `409` | Collateral of one of the records is still on the router. The error carries `collateralRemaining` |
+| `ROUTER_UPGRADE_REQUIRED` | `409` | Zero was sent for a record the market holds auction cash for, and the older router would not release that cash. Upgrade the router, or settle with the sale proceeds |
+| `PERMISSION_INACTIVE` | `409` | The wallet holds the `batchSettleLiquidations` permission, but the router runs an implementation that does not honour it yet |
+| `LIQUIDATION_ON_VENUE` | `409` | The Dutch auction of one of the records is still open, so the router holds none of its collateral |
+| `MARKET_STATE_UNAVAILABLE` | `503` | The settlement token (stablecoin) of a market, or on a confirm its record of a settled liquidation, could not be read. Retry the same call, also a confirm with `txHash` |
+| `ROLE_UNVERIFIABLE` | `503` | The role check could not read the router. Retry shortly |
+| `ROUTER_UNRESOLVED` | `503` | The liquidation router of a market could not be read. Retry shortly |
+| `ROUTER_UNREADABLE` | `503` | A record is written off, and whether its router record is still open could not be read. Retry shortly |
+
+Confirming with `txHash` can also return any [transaction verification error](/endpoints/introduction#confirm-a-transaction). A batch that reverted on-chain is refused there with `TX_REVERTED`.

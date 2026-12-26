@@ -5,7 +5,7 @@ description: 'Lend a stablecoin such as EURC against security tokens imported in
 
 import { WriteFlow, InterestSplit, HealthFactor } from "/snippets/lending.jsx";
 
-Lending markets let you lend against security tokens that were issued outside Trusset and imported into your instance. A borrower pledges tokens, receives a stablecoin such as EURC, and repays with interest. Each market runs on its own contracts. Every transaction is signed by a wallet that you or your client controls: Trusset never holds keys, collateral or client funds, and is never a party to a loan.
+Credit desks let you lend against security tokens that were issued outside Trusset and imported into your instance. A borrower pledges tokens, receives a stablecoin such as EURC, and repays with interest. Each market runs on its own contracts. Every transaction is signed by a wallet that you or your client controls: Trusset never holds keys, collateral or client funds, and is never a party to a loan.
 
 <CardGroup cols={3}>
   <Card title="Launch a credit line" icon="building-columns" href="/protocol/guides/launch-a-credit-line">
@@ -63,8 +63,8 @@ Check [Get Configuration Status](/endpoints/lending/get-configuration-status) be
 The chart follows the same lifecycle on chain, across the factory, the vault, the market and the liquidation venue. Lime diamonds are checks the contracts make, red boxes are reverts, and dashed arrows are calls that land later in another transaction. The pages for deploying, adopting, borrowing, repaying and liquidating carry a detailed chart for their own transaction.
 
 <Frame caption="Market lifecycle on chain">
-  <img className="block dark:hidden" src="/images/flows/lending-overview.svg" alt="Flowchart of the lending market lifecycle across the factory, vault, market and liquidation venue" />
-  <img className="hidden dark:block" src="/images/flows/lending-overview-dark.svg" alt="Flowchart of the lending market lifecycle across the factory, vault, market and liquidation venue" />
+  <img className="block dark:hidden" src="/images/flows/lending-overview.svg" alt="Flowchart of the credit desk lifecycle across the factory, vault, market and liquidation venue" />
+  <img className="hidden dark:block" src="/images/flows/lending-overview-dark.svg" alt="Flowchart of the credit desk lifecycle across the factory, vault, market and liquidation venue" />
 </Frame>
 
 ## Base path
@@ -184,7 +184,7 @@ Both decimals are on [Get Market](/endpoints/lending/get-market). An amount with
 Risk parameters are basis points: `7500` is 75 percent. The health factor is a decimal string. `1.0` is the liquidation boundary, a loan below it is liquidatable, and it reads `null` for a closed loan or a loan with no debt.
 
 <Note>
-  The settlement token is fixed at deployment as `borrowAssetAddress`. Any ERC-20 with 6 to 18 decimals is accepted and checked on chain at deployment. The examples on these pages use EURC. A deployment that omits the field selects USDC. See [List Borrow Assets](/endpoints/lending/list-borrow-assets).
+  The settlement token is fixed at deployment as `borrowAssetAddress`. Any ERC-20 with 6 to 18 decimals is accepted and checked on chain at deployment. The examples on these pages use EURC. A deployment that omits the field settles in the network's default euro stablecoin, and is refused with `BORROW_ASSET_REQUIRED` on a network without one. See [List Borrow Assets](/endpoints/lending/list-borrow-assets).
 </Note>
 
 ## Collateral
@@ -197,6 +197,10 @@ The market never touches the token. Its collateral adapter does, so the adapter 
 - **`FREEZE`** needs the ERC-3643 agent surface: `getFrozenTokens`, `freezePartialTokens`, `unfreezePartialTokens` and `forcedTransfer`. Unless `isAgent` and `getFrozenTokens` both answer, the deployment is refused with `FREEZE_MODE_UNSUPPORTED_TOKEN`. An ERC-7943 token that is not ERC-3643 is refused too, because its `setFrozenTokens` overwrites an absolute amount and has no agent role. Use `CUSTODY` for such a token.
 
 Either way, the token must be imported into your instance with a published profile, or the deployment answers `TOKEN_PROFILE_REQUIRED`. [Deploy Market](/endpoints/lending/deploy-market) lists every refusal.
+
+### Several collateral tokens
+
+A credit desk accepts one collateral token or several, up to 32. All tokens share one pool, one settlement token, the collateral mode, the price source and the token standard. Each token has its own price oracle, adapter, risk terms and limits, and each loan stands on exactly one token. Name further tokens in `furtherCollateral` on Deploy Market, or add them later with [Add Collateral Token](/endpoints/lending/add-collateral-token). A token added after a lender of record has taken the desk opens for loans seven days later. [List Collateral Tokens](/endpoints/lending/list-collateral-tokens) shows every token with its state. Calls that take `tokenAddress` use the first token when you leave it out, unless their page says otherwise.
 
 ### Collateral modes
 
@@ -344,23 +348,39 @@ Collateral on the router does not sell itself. There is no auto-sell for externa
     [Report Partial Sale](/endpoints/lending/report-partial-sale) deposits interim proceeds into the router. Repeat as needed.
   </Step>
   <Step title="Settle">
-    [Settle Liquidation](/endpoints/lending/settle-liquidation) sends the proceeds to the market and closes the record.
+    [Settle Liquidation](/endpoints/lending/settle-liquidation) sends the proceeds to the market and closes the record. [Batch Settle Liquidations](/endpoints/lending/batch-settle-liquidations) does it for up to 20 records.
   </Step>
 </Steps>
 
-A settlement is refused while collateral of the record is still on the router. On chain it would revert with `CollateralNotRealized`, and a batch settlement skips the record. If the token keeps a remainder on the router, the issuer lifts the restriction or returns the tokens, and the remainder is sold or returned to the borrower before the record settles.
+A settlement is refused while collateral of the record is still on the router. On chain it would revert with `CollateralNotRealized`, and a batch settlement skips the record. If the token keeps a remainder on the router, the issuer lifts the restriction or returns the tokens, and the remainder is sold or [returned to the borrower](/endpoints/lending/return-collateral) before the record settles.
 
 ### Atomic sale
 
-The router can run in atomic mode. A liquidation there sells the seized collateral to the sale recipient at its standing bid, in the same transaction, and settles the record at once. The current router does so only on a live market price (`MARKET`). Atomic routers deployed before that rule sell on any price source. If the sale recipient cannot pay, the liquidation reverts and the loan stays liquidatable. Atomic mode is off until the router administrator turns it on with [Set Atomic Mode](/endpoints/lending/set-atomic-mode). [Get Atomic Sale](/endpoints/lending/get-atomic-sale) reports the state, the sale recipient posts its bid with [Set Sale Bid](/endpoints/lending/set-sale-bid), and [Sell Pending Liquidation](/endpoints/lending/sell-pending-liquidation) sells a record already on the router.
+The router can run in atomic mode. A liquidation there sells the seized collateral to the sale recipient at its standing bid, in the same transaction, and settles the record at once. An upgraded router does so on every price source. An older router may sell only on a live market price (`MARKET`) until its administrator upgrades it, and `saleBasis` on Get Atomic Sale says which rule applies. On a desk with several collateral tokens the sale recipient posts one bid per token, and a token without a bid cannot be liquidated while atomic mode is on. If the sale recipient cannot pay, the liquidation reverts and the loan stays liquidatable. Atomic mode is off until the router administrator turns it on with [Set Atomic Mode](/endpoints/lending/set-atomic-mode). [Get Atomic Sale](/endpoints/lending/get-atomic-sale) reports the state, the sale recipient posts its bid with [Set Sale Bid](/endpoints/lending/set-sale-bid), and [Sell Pending Liquidation](/endpoints/lending/sell-pending-liquidation) sells a record already on the router.
 
 ### Surplus, shortfall and write-off
 
-The market keeps at most the debt at seizure plus the penalty: the liquidation penalty, or the loan's term penalty on a term realization. The contract returns anything above that to the borrower. If that transfer fails, the surplus is escrowed for the borrower to claim with [Claim Surplus](/endpoints/lending/claim-surplus), and the settlement still completes.
+A loan can be seized more than once, and its sales can settle in any order. The market therefore pays proceeds per loan. The first settlement of a record pays the record's own claim, the debt its seizure discharged. Whatever is left, and every later receipt on any record of the loan, is paid in one order:
 
-When a first settlement retains less than the record's claim, the market draws the gap from its insurance fund in the same transaction, and only principal neither covers is the pool's loss. A fund that is empty or refuses the market covers nothing and blocks nothing. [Get Insurance Status](/endpoints/lending/get-insurance-status) shows its balance and which rule the market runs.
+1. What the pool still lacks on other seizures of the loan, principal before interest.
+2. What the insurance fund advanced on the loan.
+3. The penalties of the seizures: the liquidation penalty, or the loan's term penalty on a term realization.
+4. The debt that still stands on the loan, then the penalty on the part this cleared.
+5. The borrower, and only when the loan owes nothing.
 
-A liquidation left unsettled for 7 days can be written off with [Handle Liquidation Timeout](/endpoints/lending/handle-timeout), which draws on the insurance fund for the bad debt. A write-off recovers nothing from the router, so sell or return the collateral first. Cash that reaches the market after the write-off counts as late proceeds. [Close Liquidation](/endpoints/lending/close-liquidation) closes a router record once nothing is left to sell, and [Reopen Liquidation](/endpoints/lending/reopen-liquidation) reopens a settled record that collected nothing while collateral remains on the router.
+While another sale of the same loan is open, the credit desk holds everything beyond the open claims of the pool and the advance of the insurance fund. It pays penalties and open debt first and is not yet money of the borrower. Steps 3 to 5 follow when the last sale of the loan is settled or written off. The 7 day write-off closes a sale that never finishes, so nothing is held without end. What the borrower repaid while a sale was running is not taken again.
+
+A further seizure can take the last collateral of the loan and still leave debt open. The held money pays that debt first. The insurance fund is asked for the rest, and only what it does not pay is written off. A repayment with collateral books its proceeds above the debt in the same order: first what earlier liquidations left open, held while one of their sales is open, and only then the borrower.
+
+If the settlement token refuses the payment to the borrower, the market escrows it for the borrower to claim with [Claim Surplus](/endpoints/lending/claim-surplus), and the settlement still completes.
+
+<Note>
+This order belongs to the market implementation that accepts several collateral tokens. A desk whose `multiCollateral` on [Get Market](/endpoints/lending/get-market) reads `false` runs an earlier one and pays each record on its own: the record's claim, what the insurance fund advanced for that record, the penalty, then debt the loan still carries. It keeps at most the loan's debt at seizure plus the penalty, and a repayment during the sale does not lower that limit. Everything above goes to the borrower at once, also while another sale of the same loan is open. Nothing is held. The new order starts when the market admin [upgrades the market](/endpoints/lending/upgrade-market).
+</Note>
+
+When the first settlement of a record brings less than its claim, the market draws the gap from its insurance fund in the same transaction, and only principal neither covers is the pool's loss. A fund that is empty or refuses the market covers nothing and blocks nothing. [Get Insurance Status](/endpoints/lending/get-insurance-status) shows its balance and which rule the market runs.
+
+A liquidation left unsettled for 7 days can be written off with [Handle Liquidation Timeout](/endpoints/lending/handle-timeout), which draws on the insurance fund for the bad debt. A write-off recovers nothing from the router, so sell or return the collateral first. Cash that reaches the market after the write-off counts as late proceeds and is paid in the same order. [Close Liquidation](/endpoints/lending/close-liquidation) closes a router record once nothing is left to sell, and [Reopen Liquidation](/endpoints/lending/reopen-liquidation) reopens a settled record that collected nothing while collateral remains on the router.
 
 ### The market's own router
 
@@ -445,7 +465,7 @@ The participants of an imported asset (asset register, KYC provider, issuer and 
 
 ## Error codes
 
-Each endpoint page lists the codes its route returns, with the HTTP status and what to do. [Error Codes](/endpoints/lending/error-codes) collects the codes several routes share, such as those of whitelists, fixed prices, the atomic sale, the archived Trusset ID Register, the guardian, the upgrade notices and documents.
+Each endpoint page lists the codes its route returns, with the HTTP status and what to do. [Error Codes](/endpoints/lending/error-codes) collects the codes several routes share, such as those of whitelists, fixed prices, the collateral tokens of a desk, the atomic sale, the archived Trusset ID Register, the guardian, the upgrade notices and documents.
 
 ## Rate limits
 
@@ -454,11 +474,11 @@ Every request made with an API key counts against a ceiling of 200 per minute fo
 | Limit | Applies to |
 |---|---|
 | 200 per minute | Every request made with the key |
-| 10 per minute | Every write except [Verify Signed Price](/endpoints/lending/verify-price) plus [Get Lifecycle Statement](/endpoints/lending/get-lifecycle-statement), [Export Terms](/endpoints/lending/export-terms) and [Get Position Statement](/endpoints/lending/get-position-statement) |
+| 10 per minute | Every write except [Verify Signed Price](/endpoints/lending/verify-price) plus [Quote Repay with Collateral](/endpoints/lending/quote-repay-with-collateral), [Get Lifecycle Statement](/endpoints/lending/get-lifecycle-statement), [Export Terms](/endpoints/lending/export-terms) and [Get Position Statement](/endpoints/lending/get-position-statement) |
 | 100 per minute | List and catalogue reads, named below |
 
 <Accordion title="Reads limited to 100 per minute">
-[List Markets](/endpoints/lending/list-markets), [List Borrow Assets](/endpoints/lending/list-borrow-assets), [Get Deployment Options](/endpoints/lending/get-deployment-options), [List Your Queue](/endpoints/operators/list-queued-markets), [Get Queued Market](/endpoints/operators/get-queued-market), [List Network Queue](/endpoints/operators/list-pending-markets), [Get Nominations](/endpoints/lending/get-nominations), [Get Operator](/endpoints/operators/get-operator), [Get Fee Split](/endpoints/lending/get-fee-split), [Get Cashflows](/endpoints/lending/get-cashflows), [Get Market History](/endpoints/lending/get-history), [Get Index Status](/endpoints/lending/get-index-status), [Get Oracle History](/endpoints/lending/get-oracle-history), [Get Terms](/endpoints/lending/get-terms), [List Terms Versions](/endpoints/lending/list-terms-versions), [Get Terms Version](/endpoints/lending/get-terms-version), [List Terms Templates](/endpoints/lending/list-terms-templates), [Get Terms Template](/endpoints/lending/get-terms-template), [List Standing Policies](/endpoints/operators/list-standing-policies), [Get Identity Gates](/endpoints/lending/get-identity-gates), [List Connected Vaults](/endpoints/lending/list-connected-vaults), [Preview Asset Data](/endpoints/lending/preview-asset-data), [Get Asset Data](/endpoints/lending/get-asset-data), [Get Asset Data Bundle](/endpoints/lending/get-asset-data-bundle), [List Liquidation Bots](/endpoints/lending/list-bots), [Get Liquidation Bot](/endpoints/lending/get-bot), [List Bot Transactions](/endpoints/lending/list-bot-transactions), [List Whitelists](/endpoints/lending/list-access-lists), [Get Whitelist](/endpoints/lending/get-access-list), every vault read and [List Pledges](/endpoints/asset-register/list-pledges).
+[List Markets](/endpoints/lending/list-markets), [List Collateral Tokens](/endpoints/lending/list-collateral-tokens), [List Borrow Assets](/endpoints/lending/list-borrow-assets), [Get Deployment Options](/endpoints/lending/get-deployment-options), [List Your Queue](/endpoints/operators/list-queued-markets), [Get Queued Market](/endpoints/operators/get-queued-market), [List Network Queue](/endpoints/operators/list-pending-markets), [Get Nominations](/endpoints/lending/get-nominations), [Get Operator](/endpoints/operators/get-operator), [Get Fee Split](/endpoints/lending/get-fee-split), [Get Cashflows](/endpoints/lending/get-cashflows), [Get Market History](/endpoints/lending/get-history), [Get Index Status](/endpoints/lending/get-index-status), [Get Oracle History](/endpoints/lending/get-oracle-history), [Get Terms](/endpoints/lending/get-terms), [List Terms Versions](/endpoints/lending/list-terms-versions), [Get Terms Version](/endpoints/lending/get-terms-version), [List Terms Templates](/endpoints/lending/list-terms-templates), [Get Terms Template](/endpoints/lending/get-terms-template), [List Standing Policies](/endpoints/operators/list-standing-policies), [Get Identity Gates](/endpoints/lending/get-identity-gates), [List Connected Vaults](/endpoints/lending/list-connected-vaults), [Preview Asset Data](/endpoints/lending/preview-asset-data), [Get Asset Data](/endpoints/lending/get-asset-data), [Get Asset Data Bundle](/endpoints/lending/get-asset-data-bundle), [List Liquidation Bots](/endpoints/lending/list-bots), [Get Liquidation Bot](/endpoints/lending/get-bot), [List Bot Transactions](/endpoints/lending/list-bot-transactions), [List Whitelists](/endpoints/lending/list-access-lists), [Get Whitelist](/endpoints/lending/get-access-list), every vault read and [List Pledges](/endpoints/asset-register/list-pledges).
 </Accordion>
 
 Reads not named here are bounded only by the 200 per minute ceiling. Exceeding a limit answers `429 RATE_LIMIT_EXCEEDED` with a `Retry-After` header in seconds. The 200 per minute ceiling reports its state in `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset`, the two tighter budgets in `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset`. See [Rate Limits](/endpoints/rate-limits).

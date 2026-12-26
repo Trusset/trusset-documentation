@@ -16,6 +16,8 @@ With Dutch auctions **enabled**, the collateral goes to the market's auction ven
 
 A market whose lender of record declared `AUCTION` as its realization path is refused with `409 AUCTION_PATH_NOT_ENABLED` while Dutch auctions are off and the market liquidates two-step, because the seizure would go to the router for a direct sale instead. Wire the venue with [Wire Auction Module](/endpoints/lending/wire-auction-module) and turn on `useDutchAuction` with [Update Market Config](/endpoints/lending/update-config) first. `readiness.auctionPathMissing` reports this state. With atomic mode in effect the liquidation sells to the standing bid and is not refused.
 
+On a credit desk with several collateral tokens, every check runs for the token of the loan: its price, its auction venue, its standing bid and its transfer rules. With Dutch auctions on, a loan against a token without an auction venue goes to the router and is sold there. Where the realization path is `AUCTION`, that liquidation is refused with `AUCTION_PATH_NOT_ENABLED` until the token has a venue.
+
 <Warning>
   The call to the market needs a wallet that holds `LIQUIDATOR_ROLE` on it. A [liquidation bot](/endpoints/lending/connect-bot) connected to the market removes that need. When the wallet in `signerAddress` does not hold the role and a connected, unpaused bot does, the transaction returned calls `liquidate` on the bot. Any wallet may sign it, and `via` reads `BOT`. The bot may belong to your instance or to the other instance that holds the same market, for example the lender of record's bot on a market you deployed. Pass `signerAddress` to have the answer built for the wallet you intend to use. A `signerAddress` that does not hold the role is refused with `LIQUIDATION_BOT_PAUSED` when the only connected bot is paused, and with `LIQUIDATOR_ROLE_MISSING` on a market no bot is connected to. Without `signerAddress` the call to the market is always returned, because the wallet this API knows about is not necessarily the one that will call. `readiness.liquidatorViaBot` still says whether a connected bot could carry it. That transaction reverts on-chain from a wallet without the role.
 </Warning>
@@ -56,6 +58,7 @@ Without `txHash` the response is the unsigned `liquidate` call, alongside a `rea
     <ResponseField name="functionName" type="string">`liquidate`. Returned when `txHash` is omitted.</ResponseField>
     <ResponseField name="via" type="string">`MARKET` when the transaction calls the market, `BOT` when it calls a connected liquidation bot that forwards to the market. Returned when `txHash` is omitted.</ResponseField>
     <ResponseField name="botAddress" type="string | null">The bot the transaction calls when `via` is `BOT`, lowercase. `null` otherwise.</ResponseField>
+    <ResponseField name="collateralTokenAddress" type="string">The token this liquidation seizes, with `collateralTokenSymbol` and `collateralDecimals` beside it.</ResponseField>
     <ResponseField name="note" type="string">Present when `via` is `BOT`. Says why the bot is used.</ResponseField>
     <ResponseField name="readiness" type="object">
       Realization readiness for this market, or `null` when it could not be read. Returned when `txHash` is omitted, and also attached to the errors below. It carries the same fields as [Get Liquidation Config](/endpoints/lending/get-liquidation-config), without `marketId`, `marketAddress`, `liquidationRouterAddress` and `stats`. The decisive ones:
@@ -80,14 +83,18 @@ Without `txHash` the response is the unsigned `liquidate` call, alongside a `rea
     <ResponseField name="collateralSeized" type="string">Collateral moved to the router, or put up for auction in Dutch auction mode, in collateral token units. Returned when confirming with `txHash`.</ResponseField>
     <ResponseField name="debtRepaid" type="string">Debt the seizure discharged on the router path, or the debt the auction must cover, in borrow asset units. Returned when confirming with `txHash`.</ResponseField>
     <ResponseField name="borrower" type="string">Borrower address, or `null` when it could not be resolved. Returned when confirming with `txHash`.</ResponseField>
-    <ResponseField name="status" type="string">`SETTLED` when the liquidation sold the collateral atomically, `PENDING` while it awaits realization, `WRITTEN_OFF` when nothing was seized and the market wrote off the debt at seizure. A repeated confirm of a liquidation that has since finished answers its stored state: `SETTLED` or `WRITTEN_OFF`. Returned when confirming with `txHash`.</ResponseField>
+    <ResponseField name="status" type="string">`SETTLED` when the liquidation sold the collateral atomically, `PENDING` while it awaits realization, `WRITTEN_OFF` when nothing was seized. A repeated confirm of a liquidation that has since finished answers its stored state: `SETTLED` or `WRITTEN_OFF`. Returned when confirming with `txHash`.</ResponseField>
     <ResponseField name="realization" type="string">`ATOMIC`, `ROUTER` or `VENUE`: how the seized collateral is realized now. `null` when nothing was seized. A repeated confirm after the auction handed its remainder to the router answers `ROUTER`, as the stored record does. Returned when confirming with `txHash`.</ResponseField>
-    <ResponseField name="nothingSeized" type="boolean">`true` when the seizure took no collateral, because the custody held none of the loan's collateral (for example after an issuer clawback or burn on the custody adapter). The market wrote off the debt at seizure: there is nothing to sell, settle or close. Present only then, with `message`.</ResponseField>
-    <ResponseField name="message" type="string">Plain-language reading of an empty seizure. Present only with `nothingSeized`.</ResponseField>
-    <ResponseField name="writtenOffAtSeizure" type="string">Debt the market wrote off at seizure because the seized collateral did not cover it, in borrow asset units. Present when the seizure wrote off debt and the market record could be read.</ResponseField>
+    <ResponseField name="nothingSeized" type="boolean">`true` when the seizure took no collateral, because the custody held none of the loan's collateral, for example after an issuer clawback or burn on the custody adapter. There is nothing to sell, settle or close. Present only then, with `message`.</ResponseField>
+    <ResponseField name="message" type="string">Says in words how the debt of an empty seizure was closed. Present only with `nothingSeized`.</ResponseField>
+    <ResponseField name="writtenOffAtSeizure" type="string">Debt the market wrote off at seizure because the seized collateral did not cover it, in borrow asset units. Without an insurance fund the figure comes from the market's own record. A missing field does not prove that nothing was written off, because that record may not have been readable. [List Settled Liquidations](/endpoints/lending/list-settled-liquidations) reads it from the market once the record is finished.</ResponseField>
+    <ResponseField name="seizureReserveCovered" type="string">What the insurance fund paid toward that write-off. Absent when the market has no fund or its payment was not read.</ResponseField>
+    <ResponseField name="heldUsedAtSeizure" type="string">Money the credit desk held for the loan from an earlier sale that paid debt in this seizure. Absent when none was used.</ResponseField>
+    <ResponseField name="heldUsedUnread" type="boolean">`true` when held money paid debt in this seizure, but how much it paid and how much was written off could not be read. Absent otherwise.</ResponseField>
+    <ResponseField name="collateralReleased" type="string">On the term trigger, collateral the seizure did not need and returned to the borrower in the same transaction, in collateral token units. Absent when there was none.</ResponseField>
     <ResponseField name="buyer" type="string">The sale recipient that bought, on an atomic sale. `null` otherwise.</ResponseField>
     <ResponseField name="proceeds" type="string">What the market received from the atomic sale, in borrow asset units. `null` otherwise. `usdcProceeds` repeats it.</ResponseField>
-    <ResponseField name="surplus" type="object">On an atomic sale, `{ returned, escrowed }`: surplus paid to the borrower, or escrowed for it. `null` otherwise.</ResponseField>
+    <ResponseField name="surplus" type="object">On an atomic sale, `{ returned, escrowed }`: surplus paid to the borrower, or escrowed for it. `held` is added when another sale of the loan is open: it pays penalties and open debt first and is not yet money of the borrower. `null` otherwise. See [Surplus, shortfall and write-off](/endpoints/lending/introduction#surplus-shortfall-and-write-off).</ResponseField>
     <ResponseField name="reserve" type="object">On an atomic sale, `{ seizureCovered, settlementCovered, reimbursed }`: what the insurance fund paid in and was paid back. `null` otherwise.</ResponseField>
     <ResponseField name="settledTxHash" type="string">The transaction that settled the liquidation: the seizure itself on an atomic sale, the recorded settlement on a repeated confirm of a finished liquidation. `null` while it is pending.</ResponseField>
     <ResponseField name="settledAt" type="string">ISO 8601 block time of that settlement. `null` while it is pending.</ResponseField>
@@ -97,9 +104,9 @@ Without `txHash` the response is the unsigned `liquidate` call, alongside a `rea
 
 ## Atomic sale
 
-A market's router can run in atomic mode, switched on with [Set Atomic Mode](/endpoints/lending/set-atomic-mode). The current router sells atomically only on a live market price (`MARKET`). Atomic routers deployed before that rule sell on any price source. An atomic liquidation sells the seized collateral to the sale recipient at its standing bid inside the liquidation transaction, and the record settles in the same block: `status: SETTLED`, `realization: ATOMIC`. If the sale recipient cannot buy, the whole liquidation reverts and the loan stays liquidatable.
+A market's router can run in atomic mode, switched on with [Set Atomic Mode](/endpoints/lending/set-atomic-mode). Not every router sells at every price source. [Get Atomic Sale](/endpoints/lending/get-atomic-sale#when-the-atomic-sale-is-offered) reports what the market's router does. An atomic liquidation sells the seized collateral to the sale recipient at its standing bid inside the liquidation transaction, and the record settles in the same block: `status: SETTLED`, `realization: ATOMIC`. If the sale recipient cannot buy, the whole liquidation reverts and the loan stays liquidatable.
 
-On a market whose router does not sell at its price source, atomic mode has no effect and the liquidation runs two-step. [Get Atomic Sale](/endpoints/lending/get-atomic-sale#when-the-atomic-sale-is-offered) reports which case applies.
+On a market whose router does not sell at its price source, atomic mode has no effect and the liquidation runs two-step. `saleBasis` on [Get Atomic Sale](/endpoints/lending/get-atomic-sale) reports which case applies.
 
 The calldata is refused before anything is signed:
 
@@ -110,7 +117,7 @@ A confirm that sees an atomic sale it cannot read back answers `503 ROUTER_UNREA
 
 ## What One Call Realizes
 
-On the health trigger a liquidation does not close the whole loan. The debt one call can discharge is capped by `closeFactor`, and the collateral seized for it is marked up by `liquidationPenalty` at the current price. A deeply underwater loan therefore needs several liquidations to clear. When the collateral runs out before the debt does, all of it is seized. The remaining debt is then written off at once, against the insurance fund first and the pool second.
+On the health trigger a liquidation does not close the whole loan. The debt one call can discharge is capped by `closeFactor`, and the collateral seized for it is marked up by `liquidationPenalty` at the current price. A deeply underwater loan therefore needs several liquidations to clear. When the collateral runs out before the debt does, all of it is seized. Money the credit desk holds for the loan from an earlier sale pays the remaining debt first. The rest is written off at once, against the insurance fund first and the pool second.
 
 On the term trigger the whole debt is realized in one call, marked up by the loan's term penalty instead of the liquidation penalty. The seizure takes only the collateral that requires, and the rest goes back to the borrower in the same transaction. Collateral that falls short is taken whole and the remaining debt is written off the same way.
 
@@ -184,6 +191,9 @@ const { data: liquidation } = await confirmed.json();
     "functionName": "liquidate",
     "via": "MARKET",
     "botAddress": null,
+    "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+    "collateralTokenSymbol": "ACME",
+    "collateralDecimals": 18,
     "readiness": {
       "routerAddress": "0x067a3feea46649adad8e31c33b3a4d8774b8d8cf",
       "routerAuthorized": true,
@@ -267,6 +277,9 @@ const { data: liquidation } = await confirmed.json();
     "collateralSeized": "220.0",
     "debtRepaid": "21159.2",
     "borrower": "0xabc7f1093d5e26b804a1c3f78de025916b47c0d3",
+    "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+    "collateralTokenSymbol": "ACME",
+    "collateralDecimals": 18,
     "status": "PENDING",
     "realization": "ROUTER",
     "buyer": null,
@@ -288,6 +301,9 @@ const { data: liquidation } = await confirmed.json();
     "collateralSeized": "220.0",
     "debtRepaid": "21159.2",
     "borrower": "0xabc7f1093d5e26b804a1c3f78de025916b47c0d3",
+    "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+    "collateralTokenSymbol": "ACME",
+    "collateralDecimals": 18,
     "status": "SETTLED",
     "realization": "ATOMIC",
     "buyer": "0x5a72e0b41d3f8c62079ae4b1d38f0c95261ba473",
@@ -304,6 +320,8 @@ const { data: liquidation } = await confirmed.json();
       "debtApplied": "21159.2",
       "writeOffRecovered": null,
       "penaltyAboveDebt": null,
+      "surplusReturned": null,
+      "surplusEscrowed": null,
       "reserve": null,
       "reserveReimbursed": null
     },
@@ -333,6 +351,9 @@ const { data: liquidation } = await confirmed.json();
     "collateralSeized": "250.0",
     "debtRepaid": "21159.2",
     "borrower": "0xabc7f1093d5e26b804a1c3f78de025916b47c0d3",
+    "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+    "collateralTokenSymbol": "ACME",
+    "collateralDecimals": 18,
     "status": "PENDING",
     "realization": "VENUE",
     "buyer": null,
@@ -420,6 +441,7 @@ Refusals from the readiness, loan, atomic and granularity checks carry the full 
 | `TX_NOT_VERIFIED` | `400` | The confirmed transaction liquidates a different loan |
 | `LIQUIDATION_FAILED` | `400` | Confirming failed for a reason no more specific code covers, such as a chain read that did not answer |
 | `MARKET_NOT_FOUND` | `404` | No market with this ID on your instance |
+| `LOAN_STATE_UNAVAILABLE` | `503` | On a desk with several collateral tokens, the token of the loan could not be read. Nothing was built. Retry shortly |
 | `PRICE_STATE_UNAVAILABLE` | `503` | The oracle could not be read to check the `signedPrice`. Nothing was built. Retry shortly |
 | `MARKET_STATE_UNAVAILABLE` | `503` | The lender of record declared `AUCTION`, the router runs atomic mode, and whether it sells atomically on this market could not be read. Nothing was built. Retry shortly |
 | `ROUTER_UNREADABLE` | `503` | Confirming: the transaction carries an atomic sale that could not be read back, so nothing was recorded. Retry |

@@ -8,6 +8,8 @@ Opens an overcollateralized loan. The borrower pledges security tokens and recei
 
 The maximum borrow is the collateral value multiplied by the market's collateral factor. Quote it first with [Get Max Borrow](/endpoints/lending/get-max-borrow). On a market that charges an opening fee, the borrower receives the borrow amount less the fee and owes the full borrow amount.
 
+On a credit desk with several collateral tokens, name the token in `collateralTokenAddress`. The loan stands on that one token until it closes, with the token's own price, collateral factor, liquidation threshold and caps. [List Collateral Tokens](/endpoints/lending/list-collateral-tokens) shows which tokens are open. To borrow against a second token, open a second loan.
+
 ## Path Parameters
 
 <ParamField path="marketId" type="string" required>The market's record ID, as `id` on [List Markets](/endpoints/lending/list-markets), not its contract address. See [Market IDs](/endpoints/lending/list-markets#market-ids).</ParamField>
@@ -16,6 +18,10 @@ The maximum borrow is the collateral value multiplied by the market's collateral
 
 <ParamField body="collateralAmount" type="string">
   Security tokens to pledge, as a positive decimal string. Parsed at the collateral token's decimals. Required when building calldata. Not needed on the confirm call, where the pledge is read from the mined transaction. On a token whose ERC-1400 `granularity()` is above one base unit, it must be a whole multiple of the granularity.
+</ParamField>
+
+<ParamField body="collateralTokenAddress" type="string">
+  The collateral token that secures the loan. Defaults to the market's first token. A `signedPrice` must be signed for this token. Build call only: the confirm call reads the token from the mined transaction.
 </ParamField>
 
 <ParamField body="borrowAmount" type="string">
@@ -150,7 +156,7 @@ The borrower register is read from the market at call time, so a register the ma
 
 The build call refuses a payee the transaction could not pay:
 
-- The payee may not be one of the market's own contracts or a contract it is wired to: the market, its liquidation router, its collateral adapter, its auction venue, its insurance fund, the settlement token (stablecoin), the collateral token, the oracle, the interest rate model or a vault registered on the market. That is refused with `400 PAY_TO_NOT_ALLOWED`, and `details.reason` names which. The market itself refuses the first five. It would pay the others, and the proceeds would be lost to the borrower while the full debt stays owed.
+- The payee may not be one of the market's own contracts or a contract it is wired to: the market, its liquidation router, its collateral adapter, its auction venue, its insurance fund, the settlement token (stablecoin), a collateral token, an oracle, the interest rate model or a vault registered on the market. That is refused with `400 PAY_TO_NOT_ALLOWED`, and `details.reason` names which. The market itself refuses the first five. It would pay the others, and the proceeds would be lost to the borrower while the full debt stays owed.
 - A payee that the borrower register does not admit is refused with `400 PAYEE_NOT_VERIFIED`. `details` carries `payee`, `register`, and `requiredProfile` or `accessList` when the register is the eligibility register or profile gate of one of your profiles, or a whitelist. A payee whose removal from that register is pending is refused with `409 ELIGIBILITY_REMOVAL_PENDING`. When that register is an archived Trusset ID Register, a payee it does not admit is refused with `409 IDENTITY_GATE_RETIRED` instead, with `details.gate` `borrower` and `details.payee`, because that register takes no new identities.
 
 The calldata response then carries `payeeAddress` and a `payee` block, and its `warnings` state who receives what. The confirm call returns the payee the market recorded for the loan, read from its `LoanPayeeSet` event, and the ledger books the draw and the opening fee against the payee.
@@ -207,6 +213,8 @@ On a market that runs [approve-only loans](/endpoints/lending/loan-approvals), t
 | `marketId` | The market id to request the approval on |
 | `request` | `{ method, path }` of the route that requests an approval, relative to `/lending-external-securities-v2/api`. Absent when the market's approvals contract was not built by the Trusset approvals factory. See [Create Loan Request](/endpoints/lending/create-loan-request) |
 
+An approval belongs to the collateral token it was requested with. On a market with several tokens, this route refuses a loan against another token with `409 LOAN_APPROVED_FOR_OTHER_COLLATERAL`. The approvals contract does not record the token, see [Loan Approvals](/endpoints/lending/loan-approvals).
+
 When an approval covers the loan, the calldata response carries `loanApproval: { approvals, approved: { amount, amountRaw, validUntil } }`. The loan consumes the approval. When the chain could not be read, the build answers `503 LOAN_APPROVAL_STATE_UNAVAILABLE`. On a market that does not use approve-only loans, nothing here applies.
 
 When the market names an approvals contract that the Trusset approvals factory did not build, the build reads it when it can. When it cannot be read, the transaction is returned with `loanApproval: { approvals, readable: false }` and the chain decides. When it reads as not approved, the `LOAN_APPROVAL_REQUIRED` details carry no `request`, because loan requests exist only for factory-built approvals contracts.
@@ -253,6 +261,7 @@ Confirming returns `201`.
     <ResponseField name="steps" type="array">Ordered transactions to broadcast. Returned when `txHash` is omitted.</ResponseField>
     <ResponseField name="confirmStepIndex" type="integer">Index of the `openLoan` step. `1` in `CUSTODY`, `0` in `FREEZE`.</ResponseField>
     <ResponseField name="confirmWith" type="object">`{ endpoint, field, body }`: this route, `txHash` as the field, and a `body` carrying `clientReference` with `txHash: null` when the build call named a client. Confirm with the hash of `steps[confirmStepIndex]`. Returned when `txHash` is omitted.</ResponseField>
+    <ResponseField name="collateralTokenAddress" type="string">The token the loan is secured with, with `collateralTokenSymbol` and `collateralDecimals` beside it.</ResponseField>
     <ResponseField name="payeeAddress" type="string">The payee, checksummed, when `payToAddress` names a wallet other than the borrower. `null` otherwise. Returned when `txHash` is omitted.</ResponseField>
     <ResponseField name="payee" type="object">`{ address, borrowerOfRecord, receives, netDisbursed, fixedForLife, receivesBorrowMore }`: who receives the proceeds and how much, net of any opening fee. `null` when the borrower is paid. Returned when `txHash` is omitted.</ResponseField>
     <ResponseField name="offering" type="object">See [What the loan will cost](#what-the-loan-will-cost-and-when-it-is-due).</ResponseField>
@@ -344,6 +353,9 @@ const { data: loan } = await confirmed.json();
     "txHash": "0x9f2c41d8b7e05a3164c2870fbd935e1a4c7802db6135ea9048f7c21b5d3ea41b",
     "loanId": "5",
     "positionId": "cmswb4n1e0021cghx9k2t6pdm",
+    "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+    "collateralTokenSymbol": "ACME",
+    "collateralDecimals": 18,
     "collateralAmount": "1000.0",
     "borrowAmount": "50000.0",
     "payeeAddress": null,
@@ -400,6 +412,9 @@ const { data: loan } = await confirmed.json();
       "field": "txHash",
       "body": { "clientReference": "CL-000417", "txHash": null }
     },
+    "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+    "collateralTokenSymbol": "ACME",
+    "collateralDecimals": 18,
     "payeeAddress": null,
     "payee": null,
     "offering": {
@@ -417,10 +432,10 @@ const { data: loan } = await confirmed.json();
       "borrowed": "50000.0",
       "netDisbursed": "49998.0",
       "netDisbursedRaw": "49998000000",
-      "message": "This market charges a loan opening fee of 2.0 USDC on this draw, withheld from the amount paid out: the debt grows by 50000.0 USDC and the borrower receives 49998.0 USDC."
+      "message": "This market charges a loan opening fee of 2.0 EURC on this draw, withheld from the amount paid out: the debt grows by 50000.0 EURC and the borrower receives 49998.0 EURC."
     },
     "warnings": [
-      "This market charges a loan opening fee of 2.0 USDC on this draw, withheld from the amount paid out: the debt grows by 50000.0 USDC and the borrower receives 49998.0 USDC."
+      "This market charges a loan opening fee of 2.0 EURC on this draw, withheld from the amount paid out: the debt grows by 50000.0 EURC and the borrower receives 49998.0 EURC."
     ],
     "clientReference": "CL-000417",
     "customerId": "cmt0k3b9x0004cghxw7r2d5ya",
@@ -451,6 +466,9 @@ const { data: loan } = await confirmed.json();
       "endpoint": "POST /lending-external-securities-v2/api/positions/cmssh7p1k0001cghxq2m4v8rz/open-loan",
       "field": "txHash"
     },
+    "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+    "collateralTokenSymbol": "ACME",
+    "collateralDecimals": 18,
     "payeeAddress": null,
     "payee": null
   }
@@ -481,6 +499,9 @@ const { data: loan } = await confirmed.json();
       "field": "txHash",
       "body": { "clientReference": "CL-000417", "txHash": null }
     },
+    "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+    "collateralTokenSymbol": "ACME",
+    "collateralDecimals": 18,
     "payeeAddress": "0x2B6eD29A95753C3Ad948348e3e7b1A251080Ffb9",
     "payee": {
       "address": "0x2B6eD29A95753C3Ad948348e3e7b1A251080Ffb9",
@@ -491,7 +512,7 @@ const { data: loan } = await confirmed.json();
       "receivesBorrowMore": true
     },
     "warnings": [
-      "The proceeds are paid to 0x2B6eD29A95753C3Ad948348e3e7b1A251080Ffb9, not to the signing wallet: it receives the full 50000.0 USDC. 0xaBc7f1093D5E26B804a1C3f78dE025916B47C0d3 signs, provides the collateral and stays the borrower of record: every collateral return, any liquidation surplus and every surplus or escrow claim go back to it. The payee is fixed for the life of the loan and also receives every later borrowMore draw."
+      "The proceeds are paid to 0x2B6eD29A95753C3Ad948348e3e7b1A251080Ffb9, not to the signing wallet: it receives the full 50000.0 EURC. 0xaBc7f1093D5E26B804a1C3f78dE025916B47C0d3 signs, provides the collateral and stays the borrower of record: every collateral return, any liquidation surplus and every surplus or escrow claim go back to it. The payee is fixed for the life of the loan and also receives every later borrowMore draw."
     ],
     "clientReference": "CL-000417",
     "customerId": "cmt0k3b9x0004cghxw7r2d5ya",
@@ -544,7 +565,7 @@ const { data: loan } = await confirmed.json();
   "success": false,
   "error": {
     "code": "EXCEEDS_MAX_BORROW",
-    "message": "That collateral supports at most 48250.0 USDC of borrowing."
+    "message": "That collateral supports at most 48250.0 EURC of borrowing."
   }
 }
 ```
@@ -599,6 +620,7 @@ The price, supply-cap, collateral-value and liquidity checks run in the order th
 | `LOAN_NOT_RECORDED` | `409` | E-Signatures are `REQUIRED` and a loan of this wallet is open on chain without a recorded confirm, so the build cannot tell which agreement it used. Send that loan's open transaction hash to the open-loan confirm, or retry in a minute while the position sweep records it |
 | `AGREEMENT_TERM_CHANGED` | `409` | The market's loan term changed after the agreement was signed: a loan opened now would fall due earlier than the signed schedule allows. Ask the bank for a new agreement on the current term |
 | `LOAN_APPROVAL_REQUIRED` | `409` | The market runs approve-only loans and no approval covers this loan. `details` carries `approvals`, `readable`, `approved`, `requested`, `loanId`, `marketId` and `request`. See [Loan approvals](#loan-approvals). On a market with hooks, a required role has not approved: `details` carries `required` and `missing`. See [Loans under hooks](#loans-under-hooks) |
+| `LOAN_APPROVED_FOR_OTHER_COLLATERAL` | `409` | The approval in force was given for a loan against another collateral token. Use that token, or have the approval revoked and request the loan again. `details` carries `marketId`, `loanId` and `collateralTokenAddress` |
 | `LOAN_REFUSED_BY_RULE` | `409` | A rule of the market refuses this loan, for example its loan limit. `details` carries `limit`, `decimals`, `symbol` and `perLoan` |
 | `LOAN_UNREADABLE` | `409` | The market's rules could not read this loan, so nothing was built |
 | `RULES_STATE_UNAVAILABLE` | `503` | The rules of the market could not be read just now. Retry shortly |
@@ -613,8 +635,11 @@ The price, supply-cap, collateral-value and liquidity checks run in the order th
 | `LIQUIDATION_ROUTER_NOT_ADMITTED` | `400` | The collateral token does not admit the market's liquidation router, so seized collateral could never reach it and a loan opened now could not be liquidated. This covers a router the token's identity registry does not verify (setup step `verifyRouterAsHolder`), a router missing from the token's allow-list (`authorizeRouterOnToken`) and a router the token's own rules refuse. Checked on `FREEZE` and `CUSTODY` markets alike. `details.router` names it |
 | `PROVIDER_UNAVAILABLE` | `503` | Whether the collateral token lets the custody adapter hold it, or admits the liquidation router, could not be read on chain just now. Nothing was built. Retry shortly |
 | `COLLATERAL_GRANULARITY_MISMATCH` | `400` | `collateralAmount` is not a whole multiple of the collateral token's ERC-1400 granularity, so the token would refuse the transfer. The message names the nearest amounts that are |
+| `COLLATERAL_NOT_LISTED` | `404` | `collateralTokenAddress` is not a collateral token of this market, or the market runs an older version that knows its first token only. `details.tokenAddress` repeats it |
 | `CLIENT_REFERENCE_NOT_FOUND` | `404` | `clientReference` matches no customer of your instance |
 | `MARKET_NOT_FOUND` | `404` | No market with this ID on your instance |
+| `COLLATERAL_NOT_OPEN` | `409` | The token was added less than seven days ago. `details` carries `tokenAddress` and `opensAt` |
+| `COLLATERAL_CLOSED` | `409` | The token's collateral factor is `0`, so the market gives no new credit against it. Loans that are open stay as they are. `details.tokenAddress` names it |
 | `MARKET_PENDING_CURATOR` | `409` | The market has no lender of record yet. See [Lender of record](/endpoints/lending/introduction#lender-of-record) |
 | `PROFESSIONAL_BORROWER_GATE_REQUIRED` | `409` | The market is `MARKET`-priced and its borrower register does not qualify as a professional gate. `details.field` is `borrowerRegistry`. See [Professional borrowers](#professional-borrowers) |
 | `MARKET_TERM_EXPIRED` | `409` | The market's terminal due date has passed, so the contract refuses every new loan. Repayment and withdrawals stay open |

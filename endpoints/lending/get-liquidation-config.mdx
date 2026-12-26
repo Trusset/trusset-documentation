@@ -10,6 +10,8 @@ Call this before relying on liquidation. A market can accept loans while its liq
 
 Realization is two hops with two different signers, so readiness carries two aggregates. `seizureConfigured` covers everything up to and including moving collateral to the router, or to the auction venue when Dutch auctions are on. `isConfigured` covers that and more: the router's operator must hold its role, and the collateral must be able to leave the router for the sale recipient.
 
+On a credit desk with several collateral tokens, each token has its own oracle, auction venue, bid and transfer rules. Call this once per token with `tokenAddress`. `stats` counts the whole desk.
+
 ## Path Parameters
 
 <ParamField path="marketId" type="string" required>The market's record ID, as `id` on [List Markets](/endpoints/lending/list-markets), not its contract address. See [Market IDs](/endpoints/lending/list-markets#market-ids). At most 100 characters.</ParamField>
@@ -20,12 +22,17 @@ Realization is two hops with two different signers, so readiness carries two agg
   Wallet to evaluate the liquidator role against. Omit to use your instance's primary verified wallet. When sent, `atomic.signer` also reports its router roles. Anything that is not a valid address is ignored.
 </ParamField>
 
+<ParamField query="tokenAddress" type="string">
+  The collateral token to check. Defaults to the market's first token.
+</ParamField>
+
 ## Response Fields
 
 <ResponseField name="data" type="object">
   <Expandable>
     <ResponseField name="marketId" type="string">Market ID.</ResponseField>
     <ResponseField name="marketAddress" type="string">Market contract.</ResponseField>
+    <ResponseField name="collateralTokenAddress" type="string">The collateral token the answer is about, with `collateralTokenSymbol` and `collateralDecimals` beside it.</ResponseField>
     <ResponseField name="liquidationRouterAddress" type="string">This market's liquidation router, resolved per market. Also present as `routerAddress`.</ResponseField>
     <ResponseField name="routerAuthorized" type="boolean">The router accepts liquidations originating from this market. Set by the factory at deployment. `null` when the read failed. With Dutch auctions on, the seizure goes to the auction venue, so a market not authorized on its router can still be liquidated; `routerAuthorizationRequired` is then `false`.</ResponseField>
     <ResponseField name="routerAuthorizationRequired" type="boolean">`true` when seized collateral goes to the router, so `routerAuthorized: false` blocks liquidation. `false` while Dutch auctions are on.</ResponseField>
@@ -53,7 +60,8 @@ Realization is two hops with two different signers, so readiness carries two agg
     <ResponseField name="auctionVenueAdmitted" type="boolean">Whether the collateral token admits the venue as a holder. A market with Dutch auctions on and a venue the token refuses cannot seize at all. `auctionVenueRequirement` says what the token asks of the venue.</ResponseField>
     <ResponseField name="declaredRealization" type="string">The realization path the lender of record declared at adoption: `EXCHANGE_SALE`, `ISSUER_REDEMPTION` or `AUCTION`. `UNDECLARED` or `null` when no path is declared, and `null` when it could not be read.</ResponseField>
     <ResponseField name="auctionPathMissing" type="boolean">`true` when `declaredRealization` is `AUCTION`, `dutchAuctionEnabled` is `false` and atomic mode is not in effect. A liquidation would then seize to the router for a direct sale, which is not the declared path, so `seizureConfigured` is `false` and [Liquidate Loan](/endpoints/lending/liquidate) refuses with `AUCTION_PATH_NOT_ENABLED` until the venue is wired and `useDutchAuction` is on.</ResponseField>
-    <ResponseField name="priceStale" type="boolean">Whether the oracle price sits outside its window, which makes `liquidate` revert. `priceAge` in seconds accompanies it.</ResponseField>
+    <ResponseField name="auctionVenueMissing" type="string">Present when Dutch auctions are on and this token has no auction venue. Carries the symbol of the token. `dutchAuctionEnabled` is then `false`, because its liquidations go to the router.</ResponseField>
+    <ResponseField name="priceStale" type="boolean">Whether the oracle price sits outside its window, which makes `liquidate` revert. `priceAge` in seconds accompanies it. For a further collateral token with a stale price, `priceStaleReason` names the token and the cause.</ResponseField>
     <ResponseField name="atomic" type="object">The atomic sale state, as on [Get Atomic Sale](/endpoints/lending/get-atomic-sale), with `saleBasis` when it was read and without `saleRecipientLenderSide`. Its `available`, `reasonCode` and `reason` describe the router, the market and the sale recipient; the sale basis is reported in `saleBasis` alone. `null` when the router could not be resolved. On a router running atomic mode, a sale recipient that cannot buy (`code: ATOMIC_BUYER_UNAVAILABLE`) closes the seizure gate, because every liquidation would revert.</ResponseField>
     <ResponseField name="seizureConfigured" type="boolean">Every gate up to and including the seizure is satisfied, including the liquidator role.</ResponseField>
     <ResponseField name="isConfigured" type="boolean">`seizureConfigured`, plus the router's operator role and onward delivery to the sale recipient.</ResponseField>
@@ -66,7 +74,7 @@ Realization is two hops with two different signers, so readiness carries two agg
       <Expandable>
         <ResponseField name="totalLiquidations" type="integer">Liquidation records the market has opened over its lifetime, on either trigger and on either path.</ResponseField>
         <ResponseField name="pendingLiquidationDebt" type="string">Debt seized but not yet settled or written off, in borrow asset units.</ResponseField>
-        <ResponseField name="totalAuctions" type="integer">Dutch auctions the market's auction venue has opened. `0` when no venue is wired.</ResponseField>
+        <ResponseField name="totalAuctions" type="integer">Dutch auctions opened on the auction venues of all collateral tokens. `0` when no venue is wired.</ResponseField>
         <ResponseField name="readFailed" type="boolean">Present and `true` when a counter could not be read. The unread counters then read `0`.</ResponseField>
       </Expandable>
     </ResponseField>
@@ -105,8 +113,11 @@ if (!data.canRealizeNow) console.warn(data.blockedReason);
 {
   "success": true,
   "data": {
-    "marketId": "clx_secmarket_001",
+    "marketId": "cmssh7p1k0001cghxq2m4v8rz",
     "marketAddress": "0x70a0e25c7b768b87e658348b3b577678a173e038",
+    "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+    "collateralTokenSymbol": "ACME",
+    "collateralDecimals": 18,
     "routerAddress": "0x067a3feea46649adad8e31c33b3a4d8774b8d8cf",
     "routerAuthorized": true,
     "routerTokenEligible": true,
@@ -187,8 +198,11 @@ if (!data.canRealizeNow) console.warn(data.blockedReason);
 {
   "success": true,
   "data": {
-    "marketId": "clx_secmarket_001",
+    "marketId": "cmssh7p1k0001cghxq2m4v8rz",
     "marketAddress": "0x70a0e25c7b768b87e658348b3b577678a173e038",
+    "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+    "collateralTokenSymbol": "ACME",
+    "collateralDecimals": 18,
     "routerAddress": "0x067a3feea46649adad8e31c33b3a4d8774b8d8cf",
     "routerAuthorized": true,
     "routerTokenEligible": false,
@@ -269,4 +283,7 @@ if (!data.canRealizeNow) console.warn(data.blockedReason);
 |---|---|---|
 | `MISSING_MARKET_ID` | `400` | `marketId` is longer than 100 characters |
 | `NO_MARKET_ADDRESS` | `400` | The market has no on-chain address recorded |
+| `VALIDATION_ERROR` | `400` | `tokenAddress` is not a `0x` address |
+| `COLLATERAL_NOT_LISTED` | `404` | `tokenAddress` is not a collateral token of this market |
 | `MARKET_NOT_FOUND` | `404` | No market with this ID on your instance |
+| `MARKET_STATE_UNAVAILABLE` | `503` | `tokenAddress` was sent and the collateral tokens of the market could not be read. Retry shortly |

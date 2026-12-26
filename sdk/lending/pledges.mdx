@@ -10,7 +10,7 @@ The register entry is the legally operative act, and it stays with the register 
 ## Read the standing pledges
 
 <Warning>
-  `amount`, `currentAmount`, `deliverableAmount` and every amount in `changes` are integer strings in the collateral token's base units. Divide by ten to the power of the token's decimals before a figure goes into a register entry.
+  `amount`, `currentAmount`, `deliverableAmount` and every amount in `changes` are integer strings in the collateral token's base units. Divide by ten to the power of that token's decimals before a figure goes into a register entry. On a market with several collateral tokens the decimals can differ from pledge to pledge.
 </Warning>
 
 `pledges.list` takes the market's contract address, not its market ID. The SDK accepts the address in lowercase or correctly checksummed, and refuses a mixed-case address whose checksum fails before sending anything.
@@ -18,19 +18,18 @@ The register entry is the legally operative act, and it stays with the register 
 ```typescript
 import { utils } from 'ethers'
 
-const market = await trusset.lending.markets.get(marketId)
-const decimals = market.collateralDecimals
-if (decimals === null) throw new Error('Read decimals() on the collateral token instead')
-
-const { pledges, index } = await trusset.lending.pledges.list(marketAddress, { includeEnded: false })
+const { pledges, collateralTokens, index } = await trusset.lending.pledges.list(marketAddress, { includeEnded: false })
+const decimalsOf = new Map(collateralTokens.map(token => [token.tokenAddress, token.decimals]))
 
 for (const p of pledges.filter(x => x.active)) {
-  console.log(p.holder, p.pledgee, utils.formatUnits(p.currentAmount, decimals), p.lockedAt.txHash, p.lockedAt.at)
+  const decimals = p.tokenAddress ? decimalsOf.get(p.tokenAddress) : null
+  const amount = decimals == null ? `${p.currentAmount} base units` : utils.formatUnits(p.currentAmount, decimals)
+  console.log(p.holder, p.pledgee, p.tokenAddress, amount, p.lockedAt.txHash, p.lockedAt.at)
 }
 console.log(index.scannedToBlock, index.complete)
 ```
 
-`collateralDecimals` comes from `markets.get`, which answers only for an instance that holds the market's record. Without one, read `decimals()` on the collateral token.
+Each pledge names its token in `tokenAddress`, and `collateralTokens` lists the tokens the answer covers with their symbol and decimals. A register reads the pledges of the tokens it imported and of no other. When `decimals` is `null`, read `decimals()` on the token.
 
 Each pledge carries `holder`, `pledgee`, `currentAmount`, and the block, timestamp and transaction of the lock that created it in `lockedAt`. `currentAmount` is the figure a standing register entry describes. `amount` is the high-water mark of everything ever locked under the reference.
 
@@ -58,6 +57,7 @@ Read the parts of `index` rather than `complete` alone. The record holds final b
 |---|---|---|
 | `RELEASED` | The adapter returned what was left to the holder: the loan closed, or a liquidation sent the remainder home | The restriction is gone and the entry can come off |
 | `ENFORCED` | A seizure took the last of the collateral, to the address in `endedAt.to` | The pledge was realized |
+| `SOLD_BY_HOLDER` | The holder sold the last of the collateral to repay the loan | The tokens went to a buyer. It is a sale by the holder, not a seizure |
 
 A partial seizure without a release is not an ending. It lands in `changes` as `ENFORCED` and the pledge keeps standing for the remainder. In a `CUSTODY` market, a return the token refuses is escrowed in the adapter for the holder to claim, and the pledge still reads `RELEASED`.
 
@@ -68,6 +68,7 @@ A partial seizure without a release is not an ending. It lands in `changes` as `
 | `INCREASED` | Collateral added to the pledge |
 | `DECREASED` | Collateral partly or wholly returned to the holder |
 | `ENFORCED` | Collateral seized in a liquidation, to the address in `to` |
+| `SOLD_BY_HOLDER` | Collateral the holder sold to [repay the loan](/sdk/lending/loans#repay-with-collateral), to the address in `to` |
 | `SPLIT_OUT`, `SPLIT_IN` | Bookkeeping inside the adapter that moves part of a pledge to a new reference, with the same holder and pledgee |
 | `FREEZE_SHORTFALL` | Another agent on the token had already unfrozen part of the market-frozen balance before the market released or seized it |
 | `SHORTFALL_BORNE` | A custody release returned less than the pledge recorded, because tokens left the adapter without a loan asking for them |

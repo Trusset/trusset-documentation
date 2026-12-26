@@ -8,7 +8,19 @@ Builds the transactions that post the sale recipient's standing bid on the marke
 
 The money stays in the sale recipient's wallet. The router takes the payment from its allowance on the settlement asset only when a liquidation sells to it. Send `allowance` to add the approve step, and keep the allowance bounded and the expiry short.
 
-A bid above `0`, or a non-zero `allowance`, is built only where the market's router sells at a standing bid, as `saleBasis` on [Get Atomic Sale](/endpoints/lending/get-atomic-sale#when-the-atomic-sale-is-offered) reports. The current router does so only on a live market price (`MARKET`). Anywhere else no sale buys at a standing bid, so the call answers `409 ATOMIC_SALE_UNAVAILABLE` and builds nothing. Withdrawing with `0`, with `allowance` `0` to revoke the approval as well, stays available on every market. See [Withdraw and Revoke](#withdraw-and-revoke).
+A bid above `0`, or a non-zero `allowance`, is built only where the market's router sells at a standing bid, as `saleBasis` on [Get Atomic Sale](/endpoints/lending/get-atomic-sale#when-the-atomic-sale-is-offered) reports. An older router may do so only on a live market price (`MARKET`). Where it does not sell, the call answers `409 ATOMIC_SALE_UNAVAILABLE` and builds nothing. Withdrawing with `0`, with `allowance` `0` to revoke the approval as well, stays available on every market. See [Withdraw and Revoke](#withdraw-and-revoke).
+
+## One bid per collateral token
+
+An upgraded router keeps one bid for each collateral token of a credit desk. Name the token in `tokenAddress`, and post a bid for each token you buy. The transaction is then `setSaleBidFor`.
+
+An older router takes one bid, for the first collateral token only. The transaction is `setSaleBid`, and a bid for a further token is refused with `409 ROUTER_UPGRADE_REQUIRED` until the router administrator upgrades the router.
+
+## One allowance for two kinds of sale
+
+The router takes the payment for liquidations and for [repayments with collateral](/endpoints/lending/repay-with-collateral) from the same allowance and the same wallet. The approve step sets the allowance to exactly the `allowance` you send, so include what your [repay bids](/endpoints/lending/set-repay-bid) may spend.
+
+`funding.requiredAllowance` adds the budgets of the live repay bids to the amount you sent. If that amount was meant for liquidations alone, send `requiredAllowance` instead.
 
 <Warning>
   A bid below 100 percent costs the borrower a larger seizure. The market seizes enough collateral at the bid price to cover the debt and the liquidation charge. The pool is made whole either way, and the borrower loses the difference.
@@ -24,6 +36,10 @@ A bid above `0`, or a non-zero `allowance`, is built only where the market's rou
   The bid as basis points of the oracle price: `9500` to `20000`, 95 to 200 percent. `0` withdraws the bid. It must also reach the market's sale floor, which is its `auctionMinPremium` held between 95 and 100 percent. Required when building calldata.
 </ParamField>
 
+<ParamField body="tokenAddress" type="string">
+  The collateral token the bid is for. Defaults to the market's first token. On the confirm call it is optional and makes sure the transaction posted a bid for this token.
+</ParamField>
+
 <ParamField body="validUntil" type="integer">
   Unix time in seconds the bid expires. Required for a bid above `0`, and at least 60 seconds ahead of now, because the router refuses a bid that has already expired. Ignored when withdrawing with `0`.
 </ParamField>
@@ -37,15 +53,17 @@ A bid above `0`, or a non-zero `allowance`, is built only where the market's rou
 </ParamField>
 
 <ParamField body="txHash" type="string">
-  Hash of the mined `setSaleBid` transaction, or of the approve that sets the router's allowance to zero when `confirmWith` is `approve`. Send it to confirm; the bid is then read from the router's `SaleBidSet` event. Omit it to receive the calldata.
+  Hash of the mined transaction that `confirmWith` names. That is the bid, or the approve that sets the router's allowance to zero on a revocation alone. Send it to confirm; the bid is then read from the router's `SaleBidSet` event. Omit it to receive the calldata.
 </ParamField>
 
 ## Withdraw and Revoke
 
 Send `priceFactorBps: 0` with `allowance: "0"` to withdraw the bid and revoke the router's allowance together. The response builds only the steps that change something:
 
-- The approve step reads as a revocation, for example "Revoke the liquidation router's USDC allowance of 869.5 USDC, so it can no longer take funds from the sale recipient". It is left out when no allowance is left.
-- The `setSaleBid(0)` step is built only when the sale recipient has a standing bid, or when the bid could not be read.
+- The approve step reads as a revocation, for example "Revoke the liquidation router's EURC allowance of 869.5 EURC, so it can no longer take funds from the sale recipient". It is left out when no allowance is left.
+- The step that sets the bid to `0` is built only when the sale recipient has a standing bid for the token, or when the bid could not be read.
+
+The allowance also pays for repayments with collateral. Revoking it stops the repay bids as well.
 
 When the revocation is the only step, `confirmWith` is `approve`. Confirm with the hash of that approve transaction. The answer carries `allowanceRevoked: true`, `bid: null`, `currentBid: null` and the live `allowance`.
 
@@ -58,10 +76,12 @@ The calldata response:
 <ResponseField name="data" type="object">
   <Expandable>
     <ResponseField name="action" type="string">`SIGN_TRANSACTIONS`.</ResponseField>
-    <ResponseField name="steps" type="array">Up to three transactions in order: an approve to zero where needed, the approve of `allowance`, then `setSaleBid` on the router. A withdrawal leaves out `setSaleBid` when no bid stands, see [Withdraw and Revoke](#withdraw-and-revoke). Each carries `transaction`, `functionName` and `description`.</ResponseField>
+    <ResponseField name="steps" type="array">Up to three transactions in order: an approve to zero where needed, the approve of `allowance`, then the bid on the router. A withdrawal leaves out the bid step when no bid stands, see [Withdraw and Revoke](#withdraw-and-revoke). Each carries `transaction`, `functionName` and `description`.</ResponseField>
     <ResponseField name="confirmStepIndex" type="integer">Index of the step to confirm, always the last.</ResponseField>
-    <ResponseField name="confirmWith" type="string">`setSaleBid`, or `approve` when no `setSaleBid` step is built, as on a revocation alone.</ResponseField>
-    <ResponseField name="confirmEndpoint" type="object">`{ endpoint, field, body }`: this route, `txHash` as the field.</ResponseField>
+    <ResponseField name="confirmWith" type="string">`setSaleBidFor`, `setSaleBid` on an older router, or `approve` when no bid step is built, as on a revocation alone.</ResponseField>
+    <ResponseField name="collateralTokenAddress" type="string">The token the bid is for, with `collateralTokenSymbol` and `collateralDecimals` beside it. Absent on an older router.</ResponseField>
+    <ResponseField name="funding" type="object">How the allowance is shared with the repay bids: `repaySales`, `repayBudgets`, `requiredAllowance` and `leftForLiquidations`, amounts as `{ amount, raw }`. `leftForLiquidations` is what remains of the `allowance` you sent, or of the standing one, after the repay budgets. `null` while repaying with collateral is off. Absent on an older router.</ResponseField>
+    <ResponseField name="confirmEndpoint" type="object">`{ endpoint, field, body }`: this route, `txHash` as the field, and a `body` that repeats the `tokenAddress` you sent.</ResponseField>
     <ResponseField name="signer" type="string">The sale recipient, which must sign every step.</ResponseField>
     <ResponseField name="saleRecipient" type="string">The router's sale recipient, lowercased.</ResponseField>
     <ResponseField name="routerAddress" type="string">The router, lowercased.</ResponseField>
@@ -73,7 +93,7 @@ The calldata response:
   </Expandable>
 </ResponseField>
 
-The confirmed response carries `txHash`, `signedBy`, `bidder`, `bid` as the transaction set it, `currentBid` as the router holds it now, `allowance` (`{ amount, raw }` or `null`) and `routerAddress`. `bid` and `currentBid` carry `priceFactorBps`, `priceFactorE18`, `validUntil`, `validUntilIso`, `set`, `live` and `expired`. A confirmed revocation carries `allowanceRevoked: true`, with `bid` and `currentBid` `null`. The bid is written to the audit log as `LENDING_SALE_BID_SET`, and so is a revocation, with `allowanceRevoked: true`.
+The confirmed response carries `txHash`, `signedBy`, `bidder`, `bid` as the transaction set it, `currentBid` as the router holds it now, `allowance` (`{ amount, raw }` or `null`), the collateral token of the bid and `routerAddress`. `bid` and `currentBid` carry `priceFactorBps`, `priceFactorE18`, `validUntil`, `validUntilIso`, `set`, `live` and `expired`. A confirmed revocation carries `allowanceRevoked: true`, with `bid` and `currentBid` `null`. The bid is written to the audit log as `LENDING_SALE_BID_SET`, and so is a revocation, with `allowanceRevoked: true`.
 
 ## Warnings
 
@@ -83,6 +103,9 @@ The confirmed response carries `txHash`, `signedBy`, `bidder`, `bid` as the tran
 | `SALE_RECIPIENT_LENDER_SIDE` | With a bid below 100 percent, when the sale recipient is also the lender of record, collateral agent, liquidation operator or controller. Carries `roles` |
 | `NO_ALLOWANCE` | A bid above `0` with no allowance behind it: the sale recipient has not approved the router and no `allowance` was sent, or `allowance` is `0`, so every sale would fail |
 | `BID_CLEARED_IN_ATOMIC_MODE` | The bid is withdrawn while the router runs atomic mode. Where the router sells atomically on this market, every liquidation reverts until a new bid is posted or the router returns to two-step |
+| `ALLOWANCE_SHARED_WITH_REPAY_BIDS` | Live repay bids draw on the same allowance. The message names the allowance both kinds of sale need, or says that nothing is left for liquidations |
+| `BALANCE_SHARED_WITH_REPAY_BIDS` | The sale recipient holds less than its repay bids may spend |
+| `REPAY_BUDGETS_UNREAD` | The repay bids could not be read, so `funding` is `null` |
 | `FUNDS_STAY_IN_WALLET` | The request posts a bid above `0` or a non-zero `allowance`. The router takes the payment from the allowance only when a liquidation sells to the sale recipient |
 
 <RequestExample>
@@ -90,7 +113,7 @@ The confirmed response carries `txHash`, `signedBy`, `bidder`, `bid` as the tran
 curl -X POST "https://api.trusset.org/lending-external-securities-v2/api/liquidations/{marketId}/sale-bid" \
   -H "X-API-Key: trusset_your_key_here" \
   -H "Content-Type: application/json" \
-  -d '{"priceFactorBps": 10000, "validUntil": 1792195200, "allowance": "250000"}'
+  -d '{"tokenAddress": "0x4edb883598e5dbd5b78810b0d084e4311e33e596", "priceFactorBps": 10000, "validUntil": 1798761600, "allowance": "800000"}'
 ```
 ```typescript TypeScript
 const url = `https://api.trusset.org/lending-external-securities-v2/api/liquidations/${marketId}/sale-bid`;
@@ -100,7 +123,7 @@ const validUntil = Math.floor(Date.now() / 1000) + 7 * 24 * 3600;
 const res = await fetch(url, {
   method: 'POST',
   headers,
-  body: JSON.stringify({ priceFactorBps: 10000, validUntil, allowance: '250000' })
+  body: JSON.stringify({ tokenAddress, priceFactorBps: 10000, validUntil, allowance: '800000' })
 });
 const { data } = await res.json();
 
@@ -110,7 +133,7 @@ for (const step of data.steps) {
   await tx.wait();
   bidHash = tx.hash;
 }
-await fetch(url, { method: 'POST', headers, body: JSON.stringify({ txHash: bidHash }) });
+await fetch(url, { method: 'POST', headers, body: JSON.stringify({ ...data.confirmEndpoint.body, txHash: bidHash }) });
 ```
 </RequestExample>
 
@@ -125,13 +148,24 @@ await fetch(url, { method: 'POST', headers, body: JSON.stringify({ txHash: bidHa
       {
         "action": "SIGN_TRANSACTION",
         "transaction": {
-          "to": "0x98ad0ca091552e23c564b41c74282e5343d03e8a",
+          "to": "0xb2144117a024963bf7fbcaad980602c4857fd91a",
           "data": "0x...",
           "chainId": 11155111,
           "value": "0"
         },
         "functionName": "approve",
-        "description": "Approve the liquidation router to take up to 250000 USDC from the sale recipient, only when a liquidation sells to it"
+        "description": "Set the liquidation router's EURC allowance to zero first: tokens such as USDT refuse to change one non-zero allowance to another"
+      },
+      {
+        "action": "SIGN_TRANSACTION",
+        "transaction": {
+          "to": "0xb2144117a024963bf7fbcaad980602c4857fd91a",
+          "data": "0x...",
+          "chainId": 11155111,
+          "value": "0"
+        },
+        "functionName": "approve",
+        "description": "Approve the liquidation router to take up to 800000 EURC from the sale recipient, only when a liquidation sells to it"
       },
       {
         "action": "SIGN_TRANSACTION",
@@ -141,38 +175,51 @@ await fetch(url, { method: 'POST', headers, body: JSON.stringify({ txHash: bidHa
           "chainId": 11155111,
           "value": "0"
         },
-        "functionName": "setSaleBid",
-        "description": "Post a standing bid of 100 percent of the oracle price, valid until 2026-10-17T00:00:00.000Z"
+        "functionName": "setSaleBidFor",
+        "description": "Post a standing bid for NORD32 of 100 percent of the oracle price, valid until 2027-01-01T00:00:00.000Z"
       }
     ],
-    "confirmStepIndex": 1,
-    "confirmWith": "setSaleBid",
+    "confirmStepIndex": 2,
+    "confirmWith": "setSaleBidFor",
+    "collateralTokenAddress": "0x4edb883598e5dbd5b78810b0d084e4311e33e596",
+    "collateralTokenSymbol": "NORD32",
+    "collateralDecimals": 18,
+    "funding": {
+      "repaySales": true,
+      "repayBudgets": { "amount": "250000.0", "raw": "250000000000" },
+      "requiredAllowance": { "amount": "1050000.0", "raw": "1050000000000" },
+      "leftForLiquidations": { "amount": "550000.0", "raw": "550000000000" }
+    },
     "signer": "0x5a72e0b41d3f8c62079ae4b1d38f0c95261ba473",
     "saleRecipient": "0x5a72e0b41d3f8c62079ae4b1d38f0c95261ba473",
     "routerAddress": "0x067a3feea46649adad8e31c33b3a4d8774b8d8cf",
     "bid": {
       "priceFactorBps": 10000,
       "priceFactorE18": "1000000000000000000",
-      "validUntil": 1792195200,
-      "validUntilIso": "2026-10-17T00:00:00.000Z"
+      "validUntil": 1798761600,
+      "validUntilIso": "2027-01-01T00:00:00.000Z"
     },
     "floor": { "priceFactorBps": 9800, "priceFactorE18": "980000000000000000" },
-    "currentAllowance": { "amount": "0.0", "raw": "0" },
+    "currentAllowance": { "amount": "650000.0", "raw": "650000000000" },
     "settlementAsset": {
-      "address": "0x98ad0ca091552e23c564b41c74282e5343d03e8a",
-      "symbol": "USDC",
+      "address": "0xb2144117a024963bf7fbcaad980602c4857fd91a",
+      "symbol": "EURC",
       "decimals": 6
     },
     "warnings": [
       {
         "code": "FUNDS_STAY_IN_WALLET",
         "message": "The money stays in the sale recipient's wallet. The router takes the payment from the allowance only when a liquidation sells to it; a bounded allowance and a short expiry are recommended."
+      },
+      {
+        "code": "ALLOWANCE_SHARED_WITH_REPAY_BIDS",
+        "message": "The repay bids may take up to 250000.0 EURC from the same allowance. Approve 1050000.0 EURC to keep 800000.0 EURC for liquidations."
       }
     ],
     "confirmEndpoint": {
-      "endpoint": "POST /lending-external-securities-v2/api/liquidations/cmuvtwr29002ds2mft47ye2yl/sale-bid",
+      "endpoint": "POST /lending-external-securities-v2/api/liquidations/cmssh7p1k0001cghxq2m4v8rz/sale-bid",
       "field": "txHash",
-      "body": { "txHash": null }
+      "body": { "txHash": null, "tokenAddress": "0x4edb883598e5dbd5b78810b0d084e4311e33e596" }
     }
   }
 }
@@ -187,17 +234,21 @@ await fetch(url, { method: 'POST', headers, body: JSON.stringify({ txHash: bidHa
       {
         "action": "SIGN_TRANSACTION",
         "transaction": {
-          "to": "0x98ad0ca091552e23c564b41c74282e5343d03e8a",
+          "to": "0xb2144117a024963bf7fbcaad980602c4857fd91a",
           "data": "0x...",
           "chainId": 11155111,
           "value": "0"
         },
         "functionName": "approve",
-        "description": "Revoke the liquidation router's USDC allowance of 869.5 USDC, so it can no longer take funds from the sale recipient"
+        "description": "Revoke the liquidation router's EURC allowance of 869.5 EURC, so it can no longer take funds from the sale recipient"
       }
     ],
     "confirmStepIndex": 0,
     "confirmWith": "approve",
+    "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+    "collateralTokenSymbol": "ACME",
+    "collateralDecimals": 18,
+    "funding": null,
     "signer": "0x5a72e0b41d3f8c62079ae4b1d38f0c95261ba473",
     "saleRecipient": "0x5a72e0b41d3f8c62079ae4b1d38f0c95261ba473",
     "routerAddress": "0x067a3feea46649adad8e31c33b3a4d8774b8d8cf",
@@ -210,13 +261,13 @@ await fetch(url, { method: 'POST', headers, body: JSON.stringify({ txHash: bidHa
     "floor": { "priceFactorBps": 9800, "priceFactorE18": "980000000000000000" },
     "currentAllowance": { "amount": "869.5", "raw": "869500000" },
     "settlementAsset": {
-      "address": "0x98ad0ca091552e23c564b41c74282e5343d03e8a",
-      "symbol": "USDC",
+      "address": "0xb2144117a024963bf7fbcaad980602c4857fd91a",
+      "symbol": "EURC",
       "decimals": 6
     },
     "warnings": [],
     "confirmEndpoint": {
-      "endpoint": "POST /lending-external-securities-v2/api/liquidations/cmuvtwr29002ds2mft47ye2yl/sale-bid",
+      "endpoint": "POST /lending-external-securities-v2/api/liquidations/cmssh7p1k0001cghxq2m4v8rz/sale-bid",
       "field": "txHash",
       "body": { "txHash": null }
     }
@@ -244,16 +295,19 @@ await fetch(url, { method: 'POST', headers, body: JSON.stringify({ txHash: bidHa
 | `INVALID_SALE_BID` | `400` | `priceFactorBps` is between `1` and `9499`, `validUntil` is missing or less than 60 seconds ahead for a bid above `0`, or `allowance` carries more decimals than the settlement asset or is too large |
 | `NO_MARKET_ADDRESS` | `400` | The market has no on-chain address recorded |
 | `MISSING_MARKET_ID` | `400` | `marketId` is longer than 100 characters |
-| `TX_NOT_VERIFIED` | `400` | The confirmed transaction posted no bid on this market's router |
+| `TX_NOT_VERIFIED` | `400` | The confirmed transaction posted no bid on this market's router, or none for `tokenAddress` |
 | `SALE_BID_FAILED` | `400` | The bid could not be prepared or confirmed and no more specific code applied |
 | `NOT_SALE_RECIPIENT` | `403` | `signerAddress` is not the router's sale recipient. `details.saleRecipient` names it |
+| `COLLATERAL_NOT_LISTED` | `404` | `tokenAddress` is not a collateral token of this market |
 | `MARKET_NOT_FOUND` | `404` | No market with this ID on your instance. See [Market IDs](/endpoints/lending/list-markets#market-ids) |
+| `ROUTER_UPGRADE_REQUIRED` | `409` | The router takes one bid for the first collateral token only, and `tokenAddress` is a further one. The router administrator upgrades the router |
+| `DESK_NOT_SERVED` | `409` | The router does not serve this market, so it takes no bid for it |
 | `SALE_RECIPIENT_NOT_SET` | `409` | The router has no sale recipient yet, so nobody can bid |
 | `ATOMIC_SALE_UNAVAILABLE` | `409` | A bid above `0`, or a non-zero `allowance`, on a market whose router does not sell at a standing bid. `details` carries `priceSource`, `realizationMode` and `reasonCode` |
 | `SALE_BID_BELOW_FLOOR` | `409` | The bid is below the market's sale floor, so every sale at it would revert. `details` carries `floorBps` and `priceFactorBps` |
 | `SALE_BID_UNCHANGED` | `409` | `priceFactorBps` is `0` and there is nothing to sign: the sale recipient has no standing bid, and `allowance` was not sent or is already in place, for example `0` with no allowance left to revoke. `details` carries `bidSet: false` and `allowance` (`{ amount, raw }`, or `null` when unread) |
 | `MARKET_STATE_UNAVAILABLE` | `503` | The market's price source, the rule of its router or its configuration could not be read, so whether the bid has a use or where the sale floor sits is unknown. Retry shortly |
-| `ROUTER_UNREADABLE` | `503` | The router or its sale recipient could not be read. Retry shortly |
+| `ROUTER_UNREADABLE` | `503` | The router, its sale recipient, the kind of bid it takes or whether it serves this market could not be read. Retry shortly |
 | `ROUTER_UNRESOLVED` | `503` | The market's liquidation router could not be read. Retry shortly |
 
 Confirming with `txHash` can also return any [transaction verification error](/endpoints/introduction#confirm-a-transaction).

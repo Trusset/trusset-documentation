@@ -1,0 +1,197 @@
+---
+title: 'Check Liquidations'
+api: 'POST /lending-external-securities-v2/api/liquidations/trigger-check'
+description: 'Check every market of your instance for loans to liquidate, with the transaction for each'
+---
+
+Reads every active market of your instance, finds the loans with a health factor below `1.0` and prepares the liquidation of each one for your wallet. Nothing is signed or sent. A wallet that may liquidate signs each returned transaction, and [Liquidate Loan](/endpoints/lending/liquidate) confirms it with `txHash`.
+
+<Warning>
+  An empty result is not always an all-clear. A market whose price is out of date or could not be read cannot be judged, and a market whose loans could not all be read may miss some. Read `note`, `staleMarkets`, `priceUnreadableMarkets`, `failedMarkets` and `readFailed` before you rely on `liquidatableLoans: 0`.
+</Warning>
+
+The check looks at health only. A loan whose term ran out while its collateral is healthy is not part of it. [Get Liquidatable Loans](/endpoints/lending/get-liquidatable-loans) lists both for one market.
+
+On a credit desk with several collateral tokens, each loan is judged against the price of its own token. The fields beside `loans` then describe the first token, and `collateralTokens` carries them for every token with an active loan.
+
+## Body Parameters
+
+<ParamField body="signerAddress" type="string">
+  The wallet that will sign the liquidations. Send it on every call. Each loan is prepared for this wallet: a direct call to the market when it holds `LIQUIDATOR_ROLE`, or a call to a connected [liquidation bot](/endpoints/lending/connect-bot) when it does not. Omit it to check your instance's primary verified wallet.
+</ParamField>
+
+## Response Fields
+
+<ResponseField name="data" type="object">
+  <Expandable>
+    <ResponseField name="marketsChecked" type="integer">Active markets of your instance.</ResponseField>
+    <ResponseField name="liquidatableLoans" type="integer">Loans below a health factor of `1.0`, across all markets.</ResponseField>
+    <ResponseField name="staleMarkets" type="integer">Markets on which every price a loan depends on is out of date. Nothing on them can be liquidated until a fresh price is on the oracle.</ResponseField>
+    <ResponseField name="priceUnreadableMarkets" type="integer">Markets on which no loan could be judged, because prices could not be read.</ResponseField>
+    <ResponseField name="failedMarkets" type="integer">Markets that could not be checked at all. Nothing is known about their loans.</ResponseField>
+    <ResponseField name="realization" type="string">`WALLET_SIGNED`: your wallet signs every liquidation.</ResponseField>
+    <ResponseField name="note" type="string">The result in words. It names what could not be judged or read.</ResponseField>
+    <ResponseField name="results" type="array">
+      One object per market. A market that could not be checked at all is `{ marketId, symbol, marketAddress, readFailed, error }`, with `readFailed: true`.
+      <Expandable>
+        <ResponseField name="marketId" type="string">The market's record ID, with `symbol` of its first collateral token and `marketAddress`.</ResponseField>
+        <ResponseField name="activeLoans" type="integer">Active loans that were read.</ResponseField>
+        <ResponseField name="liquidatableLoans" type="integer">Loans of this market below a health factor of `1.0`.</ResponseField>
+        <ResponseField name="readFailed" type="boolean">Present and `true` when not all loans of the market could be read. Loans may be missing.</ResponseField>
+        <ResponseField name="priceStale" type="boolean">Whether the price is out of date. `null` when it could not be read.</ResponseField>
+        <ResponseField name="priceAge" type="integer">Age of the price in seconds, or `null`. `priceMaxAge` is the oldest age the oracle accepts.</ResponseField>
+        <ResponseField name="priceUnreadable" type="boolean">`true` when the price could not be read.</ResponseField>
+        <ResponseField name="blockedReason" type="string">What blocks liquidations on this market for the wallet, in words, or `null`.</ResponseField>
+        <ResponseField name="atomic" type="object">The atomic sale state, as `readiness.atomic` on [Liquidate Loan](/endpoints/lending/liquidate). `null` when no loan is liquidatable or it could not be read. The example shortens it.</ResponseField>
+        <ResponseField name="loans" type="array">
+          The liquidatable loans.
+          <Expandable>
+            <ResponseField name="loanId" type="string">On-chain loan ID.</ResponseField>
+            <ResponseField name="borrower" type="string">Borrower address.</ResponseField>
+            <ResponseField name="collateralTokenAddress" type="string">The token of the loan, with `collateralTokenSymbol` and `collateralDecimals`.</ResponseField>
+            <ResponseField name="healthFactor" type="string">Health factor at 18 decimal places.</ResponseField>
+            <ResponseField name="actionable" type="boolean">`true` when a transaction was prepared.</ResponseField>
+            <ResponseField name="action" type="string">`SIGN_TRANSACTION`, or `null`.</ResponseField>
+            <ResponseField name="transaction" type="object">Unsigned transaction, `{ to, data, value, chainId }`, or `null`.</ResponseField>
+            <ResponseField name="functionName" type="string">`liquidate`, or `null`.</ResponseField>
+            <ResponseField name="via" type="string">`MARKET` or `BOT`, with `botAddress` and, for a bot, `note`. Present with a transaction.</ResponseField>
+            <ResponseField name="blockedBy" type="object">Why no transaction was prepared: `{ code, message, calldata, details }`, with the codes of [Liquidate Loan](/endpoints/lending/liquidate#error-codes). `calldata` carries a role grant when that is what is missing. `null` when the loan is actionable. `LOAN_STATE_UNAVAILABLE` marks a loan whose collateral token could not be read, `READINESS_UNVERIFIABLE` one whose market facts could not all be read, and `WALLET_NOT_CONFIGURED` a call without `signerAddress` on an instance with no verified wallet. `LIQUIDATION_UNAVAILABLE` stands for any other failure.</ResponseField>
+          </Expandable>
+        </ResponseField>
+        <ResponseField name="collateralTokens" type="array">Present on a desk with several collateral tokens. For the first token and every token with an active loan: `collateralTokenAddress`, `collateralTokenSymbol`, `collateralDecimals`, `liquidatableLoans`, `priceStale`, `priceAge`, `priceMaxAge`, `priceUnreadable`, `blockedReason` and `atomic`.</ResponseField>
+      </Expandable>
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<Note>
+  Prices move between the check and the signature. A liquidation of a loan that recovered in the meantime reverts. Sign soon after the check, or build each one again with [Liquidate Loan](/endpoints/lending/liquidate).
+</Note>
+
+<RequestExample>
+```bash cURL
+curl -X POST "https://api.trusset.org/lending-external-securities-v2/api/liquidations/trigger-check" \
+  -H "X-API-Key: trusset_your_key_here" \
+  -H "Content-Type: application/json" \
+  -d '{"signerAddress": "0x4e91a7c05d3b62f18a0c94e7db2358f1c60a4e93"}'
+```
+```typescript TypeScript
+const base = 'https://api.trusset.org/lending-external-securities-v2/api/liquidations';
+const headers = {
+  'X-API-Key': 'trusset_your_key_here',
+  'Content-Type': 'application/json'
+};
+
+const res = await fetch(`${base}/trigger-check`, {
+  method: 'POST',
+  headers,
+  body: JSON.stringify({ signerAddress: liquidatorWallet.address })
+});
+const { data, error } = await res.json();
+if (error) throw new Error(`${error.code}: ${error.message}`);
+console.log(data.note);
+
+for (const market of data.results) {
+  if (market.error || market.readFailed) console.warn('Not fully read', market.marketId);
+  for (const loan of market.loans ?? []) {
+    if (!loan.actionable) {
+      console.warn(loan.loanId, loan.blockedBy.code, loan.blockedBy.message);
+      continue;
+    }
+    const tx = await liquidatorWallet.sendTransaction(loan.transaction);
+    await tx.wait();
+    await fetch(`${base}/${market.marketId}/liquidate/${loan.loanId}`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ txHash: tx.hash })
+    });
+  }
+}
+```
+</RequestExample>
+
+<ResponseExample>
+```json Response
+{
+  "success": true,
+  "data": {
+    "marketsChecked": 2,
+    "liquidatableLoans": 1,
+    "staleMarkets": 1,
+    "priceUnreadableMarkets": 0,
+    "failedMarkets": 0,
+    "realization": "WALLET_SIGNED",
+    "note": "Liquidation is signed by a wallet holding LIQUIDATOR_ROLE. Sign the returned transaction for each loan to realize it; nothing is executed server-side. 1 of 2 markets carry a stale oracle price: nothing on them can be judged or realized until a fresh price is pushed.",
+    "results": [
+      {
+        "marketId": "cmssh7p1k0001cghxq2m4v8rz",
+        "symbol": "ACME",
+        "marketAddress": "0x70a0e25c7b768b87e658348b3b577678a173e038",
+        "activeLoans": 12,
+        "liquidatableLoans": 1,
+        "priceStale": false,
+        "priceAge": 5400,
+        "priceMaxAge": 86400,
+        "priceUnreadable": false,
+        "blockedReason": null,
+        "atomic": {
+          "routerAddress": "0x067a3feea46649adad8e31c33b3a4d8774b8d8cf",
+          "available": true,
+          "mode": 0,
+          "modeName": "TWO_STEP",
+          "effective": false,
+          "saleRecipient": "0x5a72e0b41d3f8c62079ae4b1d38f0c95261ba473",
+          "buyerAvailable": false,
+          "code": null,
+          "reasonCode": "NO_BID"
+        },
+        "loans": [
+          {
+            "loanId": "7",
+            "borrower": "0xabc7f1093d5e26b804a1c3f78de025916b47c0d3",
+            "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+            "collateralTokenSymbol": "ACME",
+            "collateralDecimals": 18,
+            "healthFactor": "0.942025218344738931",
+            "actionable": true,
+            "action": "SIGN_TRANSACTION",
+            "transaction": {
+              "to": "0x70a0e25c7b768b87e658348b3b577678a173e038",
+              "data": "0x...",
+              "value": "0",
+              "chainId": 11155111
+            },
+            "functionName": "liquidate",
+            "via": "MARKET",
+            "botAddress": null,
+            "blockedBy": null
+          }
+        ]
+      },
+      {
+        "marketId": "cmuvtwr29002ds2mft47ye2yl",
+        "symbol": "NORD32",
+        "marketAddress": "0x5b1f0c8e2a7d93e46b1c8f2a9d04e7a3c6b15f21",
+        "activeLoans": 3,
+        "liquidatableLoans": 0,
+        "priceStale": true,
+        "priceAge": 190800,
+        "priceMaxAge": 86400,
+        "priceUnreadable": false,
+        "blockedReason": "The oracle price is stale; liquidation reverts until a fresh price is pushed.",
+        "atomic": null,
+        "loans": []
+      }
+    ]
+  }
+}
+```
+</ResponseExample>
+
+## Error Codes
+
+| Code | HTTP | Cause |
+|---|---|---|
+| `VALIDATION_ERROR` | `400` | `signerAddress` is not `0x` followed by 40 hex characters |
+
+A market or a loan that cannot be read never fails the call. It is reported in `results`.

@@ -12,7 +12,13 @@ This is a loss-recognition step, not a recovery step. Use it when collateral pro
   Write-off does not touch the liquidation router. The router's record stays open and whatever collateral it still holds stays there. The record moves to `WRITTEN_OFF` here, but while its router record is open this API still accepts [Withdraw Collateral for Sale](/endpoints/lending/withdraw-collateral-for-sale), [Sell Pending Liquidation](/endpoints/lending/sell-pending-liquidation), [Report Partial Sale](/endpoints/lending/report-partial-sale), [Settle Liquidation](/endpoints/lending/settle-liquidation) and [Close Liquidation](/endpoints/lending/close-liquidation) on it. [Get Pending Liquidations](/endpoints/lending/get-pending-liquidations) keeps listing it with `writtenOff: true`.
 </Warning>
 
-Proceeds of a later sale reach the market as late proceeds. The market applies them to the pool's loss first and then to what the insurance fund advanced, up to the debt and the disclosed penalty. Anything above goes to the borrower, as on every realization: paid out, or escrowed for the borrower when the transfer fails. The record keeps `WRITTEN_OFF` throughout. A record whose collateral went out for sale is settled with the sale proceeds; [Close Liquidation](/endpoints/lending/close-liquidation) refuses it.
+Proceeds of a later sale reach the market as late proceeds. The market pays them [in the order of every settlement](/endpoints/lending/introduction#surplus-shortfall-and-write-off): the pool's loss first, then what the insurance fund advanced, the penalties and the debt still standing. The borrower is paid when the loan owes nothing. A desk on an earlier implementation pays the borrower everything above the loan's debt at seizure plus the penalty. The record keeps `WRITTEN_OFF` throughout. A record whose collateral went out for sale is settled with the sale proceeds; [Close Liquidation](/endpoints/lending/close-liquidation) refuses it.
+
+## Records settled before an upgrade
+
+A market now keeps one account per loan of what its liquidations left open. A record settled before the market's upgrade may have ended short without that account knowing. This endpoint puts the open amount on the account, once per record. It moves no money, and the record keeps `SETTLED`. Later proceeds on the loan then pay the open amount [in the order of every settlement](/endpoints/lending/introduction#surplus-shortfall-and-write-off).
+
+Send the `liquidationId` of the settled record. The 7 day window does not apply. When the record can still be booked, the calldata response carries a `description` that says so. In every other case the call is refused with `ALREADY_SETTLED`: the record is already on the account, the market is not upgraded, or the signing wallet may not write off liquidations.
 
 ## Path Parameters
 
@@ -48,7 +54,9 @@ Proceeds of a later sale reach the market as late proceeds. The market applies t
     <ResponseField name="permission" type="string">`handleLiquidationTimeout`, the function permission the signer holds. Present only with `heldBy`.</ResponseField>
     <ResponseField name="transaction" type="object">Unsigned transaction, `{ to, data, value, chainId }`, targeting the market contract. Returned when `txHash` is omitted.</ResponseField>
     <ResponseField name="functionName" type="string">`handleLiquidationTimeout`. Returned when `txHash` is omitted.</ResponseField>
+    <ResponseField name="description" type="string">What the transaction does, in words. Present only for a [record settled before an upgrade](#records-settled-before-an-upgrade).</ResponseField>
     <ResponseField name="txHash" type="string">Transaction hash. Returned when confirming with `txHash`.</ResponseField>
+    <ResponseField name="settlement" type="object">How the market closed the record: the fields of `settlement` on [Settle Liquidation](/endpoints/lending/settle-liquidation#response-fields) without `routerProceeds`, and `paidFromHeld`, which is `true` when money held for the loan paid the whole claim, so nothing was lost. A write-off without held money reports no `shortfall`, so a `null` there does not mean that nothing was lost: `reserve.uncovered` is what the fund left open. `null` when it could not be read. Returned when confirming with `txHash`.</ResponseField>
     <ResponseField name="reserve" type="object">What the write-off asked the insurance fund for: `requested`, `covered` and `uncovered`. `null` when the fund was not asked. Returned when confirming with `txHash`.</ResponseField>
   </Expandable>
 </ResponseField>
@@ -66,7 +74,7 @@ The write-off is possible only once the window has fully elapsed. Calling before
     The market marks its pending liquidation settled so the debt stops counting against `pendingLiquidationDebt`.
   </Step>
   <Step title="Draw on the insurance fund">
-    The market asks its insurance fund for the record's whole claim. The fund covers as much as its balance allows, and nothing when it is empty or no longer authorizes the market. What it pays is booked against the record, so later recoveries repay it.
+    The market asks its insurance fund for the record's whole claim. The fund covers as much as its balance allows, and nothing when it is empty or no longer authorizes the market. What it pays is booked on the loan, so later proceeds repay it.
   </Step>
   <Step title="Reconcile the pool">
     Any shortfall between the covered amount and the principal is deducted from pool liquidity. Liquidity providers absorb what the insurance fund could not.
@@ -77,7 +85,7 @@ The write-off is possible only once the window has fully elapsed. Calling before
 </Steps>
 
 <Warning>
-  This call requires the signing wallet to hold `DEFAULT_ADMIN_ROLE` on the market contract, which is a higher privilege than the `LIQUIDATOR_ROLE` and router `OPERATOR_ROLE` the other liquidation endpoints need. The role is checked in advance against your instance's primary verified wallet. A missing role is refused with `MARKET_ADMIN_ROLE_MISSING`, which carries no grant calldata. A wallet that holds the `handleLiquidationTimeout` function permission on the market passes the check as well. One granted before the market honours function permissions is refused with `PERMISSION_INACTIVE`.
+  This call requires the signing wallet to hold `DEFAULT_ADMIN_ROLE` on the market contract, which is a higher privilege than the `LIQUIDATOR_ROLE` and router `OPERATOR_ROLE` the other liquidation endpoints need. The role is checked in advance against `signerAddress`, or against your instance's primary verified wallet without one. A missing role is refused with `MARKET_ADMIN_ROLE_MISSING`, which carries no grant calldata. A wallet that holds the `handleLiquidationTimeout` function permission on the market passes the check as well. One granted before the market honours function permissions is refused with `PERMISSION_INACTIVE`.
 </Warning>
 
 <RequestExample>
@@ -85,7 +93,7 @@ The write-off is possible only once the window has fully elapsed. Calling before
 curl -X POST "https://api.trusset.org/lending-external-securities-v2/api/liquidations/handle-timeout/14" \
   -H "X-API-Key: trusset_your_key_here" \
   -H "Content-Type: application/json" \
-  -d '{"marketId": "clx_secmarket_001"}'
+  -d '{"marketId": "cmssh7p1k0001cghxq2m4v8rz"}'
 ```
 ```typescript TypeScript
 const url = `https://api.trusset.org/lending-external-securities-v2/api/liquidations/handle-timeout/${liquidationId}`;
@@ -131,6 +139,23 @@ if (error?.code === 'LIQUIDATION_NOT_TIMED_OUT') {
     "liquidationId": "14",
     "marketLiquidationId": "14",
     "txHash": "0x6e3a9b27d140c85f2e71b9d04a3c68f5e2b17d90c4a86e3f51b02d7c9e48a1f5",
+    "settlement": {
+      "marketLiquidationId": "14",
+      "proceedsReceived": null,
+      "shortfall": null,
+      "debtApplied": null,
+      "writeOffRecovered": null,
+      "penaltyAboveDebt": null,
+      "surplusReturned": null,
+      "surplusEscrowed": null,
+      "lateProceedsToPool": null,
+      "reserve": {
+        "requested": "21159.2",
+        "covered": "15000.0",
+        "uncovered": "6159.2"
+      },
+      "paidFromHeld": false
+    },
     "reserve": {
       "requested": "21159.2",
       "covered": "15000.0",
@@ -167,15 +192,17 @@ if (error?.code === 'LIQUIDATION_NOT_TIMED_OUT') {
 |---|---|---|
 | `INVALID_ID` | `400` | `liquidationId` is not spelled as the liquidations list returns it: a whole number without leading zeros, spaces or hex |
 | `VALIDATION_ERROR` | `400` | `txHash` is present but malformed. Nothing was built or recorded |
-| `AMBIGUOUS_LIQUIDATION_ID` | `400` | This ID exists on more than one market in your instance. The error carries `candidates`; resend with `marketId` |
-| `ALREADY_SETTLED` | `400` | The liquidation is already settled or written off, here or on the market. A confirm call with `txHash` skips the check here |
+| `AMBIGUOUS_LIQUIDATION_ID` | `400` | This ID exists on more than one market in your instance. The error carries `candidates`, each with `marketId`, `marketAddress`, `status`, `collateralAmount` and `collateralTokenAddress`. Resend with `marketId` |
+| `ALREADY_SETTLED` | `400` | The liquidation is already settled or written off, and nothing of it is left to book. See [Records settled before an upgrade](#records-settled-before-an-upgrade). A confirm call with `txHash` skips the check here |
 | `LIQUIDATION_NOT_FOUND` | `400` | The market holds no pending liquidation under the resolved market-local ID |
 | `LIQUIDATION_NOT_TIMED_OUT` | `400` | The window has not elapsed. The error carries `eligibleAt` |
 | `WALLET_NOT_CONFIGURED` | `400` | No verified wallet is registered on this instance to resolve the signer against |
-| `MARKET_ADMIN_ROLE_MISSING` | `400` | Your instance's primary verified wallet lacks `DEFAULT_ADMIN_ROLE` and the `handleLiquidationTimeout` permission on the market |
+| `MARKET_ADMIN_ROLE_MISSING` | `400` | The `signerAddress`, or your instance's primary verified wallet without one, lacks `DEFAULT_ADMIN_ROLE` and the `handleLiquidationTimeout` permission on the market |
 | `PERMISSION_INACTIVE` | `409` | The wallet holds the `handleLiquidationTimeout` permission, but the market runs an implementation that does not honour it yet. It takes effect once the market is upgraded |
 | `TX_NOT_VERIFIED` | `400` | The confirmed transaction targets a different liquidation |
 | `TIMEOUT_TX_REVERTED` | `400` | The write-off could not be prepared or recorded, for example because a chain read failed. `error.txHash` carries the hash when one exists |
+| `LOAN_STATE_UNAVAILABLE` | `503` | The collateral token of this liquidation could not be read. Nothing was built or recorded. Retry shortly |
+| `MARKET_STATE_UNAVAILABLE` | `503` | Whether a settled record can still be booked could not be read. Nothing was prepared. Retry shortly |
 | `ROLE_UNVERIFIABLE` | `503` | The role check could not read the market. Nothing was built. Retry shortly |
 | `LIQUIDATION_NOT_FOUND` | `404` | No liquidation with that ID on your instance, and none could be adopted from chain |
 | `MARKET_NOT_FOUND` | `404` | `marketId` was supplied but names no market on your instance |

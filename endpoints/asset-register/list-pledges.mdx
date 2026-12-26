@@ -1,20 +1,22 @@
 ---
 title: 'List Pledges'
 api: 'GET /lending-external-securities-v2/api/pledges/{marketAddress}'
-description: 'Every pledge a market has recorded against its collateral token'
+description: 'Every pledge a market has recorded against its collateral'
 ---
 
 <Warning>
-  `amount`, `currentAmount`, `deliverableAmount` and every amount in `changes` are integer strings in the collateral token's base units, exactly as the adapter emitted or answered them. Divide by ten to the power of the token's decimals before you put a figure in a register entry. The decimals are `decimals()` on the token, or `collateralDecimals` on [Get Market](/endpoints/lending/get-market) for an instance that holds the market.
+  `amount`, `currentAmount`, `deliverableAmount` and every amount in `changes` are integer strings in the collateral token's base units, exactly as the adapter emitted or answered them. Divide by ten to the power of the token's decimals before you put a figure in a register entry. The decimals are in `tokenDecimals` on each pledge.
 </Warning>
 
 <Warning>
   `index.historyTruncatedBeforeBlock` says where the record starts when the market's first scan could not find the deployment block. It is stored with the index and reported on every response. Locks created before that block stay missing, and `index.complete` stays `false`. See [Reading the index](#reading-the-index).
 </Warning>
 
-Returns every pledge the market's collateral adapter has recorded against the collateral token, oldest first. Each record carries the holder, the pledgee, the amount, the transaction that created the lock, and how the pledge ended if it has.
+Returns every pledge the market's collateral adapter has recorded, oldest first. Each record carries the holder, the pledgee, the amount, the transaction that created the lock, and how the pledge ended if it has.
 
 The records are rebuilt from the adapter's own events, so the response describes the chain rather than a Trusset ledger. `deliverableAmount` is the one figure read live from the adapter on each call. Reading this endpoint advances the scan, which is why a first call on a market with long history can return a partial list. `index` says how far the scan has reached.
+
+On a credit desk with several collateral tokens the list covers the pledges over every token, and each pledge names its own token and adapter. An asset register reads only the pledges of the tokens it [imported](/endpoints/asset-register/import-market).
 
 This endpoint takes the market's **contract address**, not its market ID.
 
@@ -49,8 +51,9 @@ A register does not have to poll this endpoint. [Pledge webhooks](/endpoints/ass
 <ResponseField name="data" type="object">
   <Expandable>
     <ResponseField name="marketAddress" type="string">The market, lowercased.</ResponseField>
-    <ResponseField name="adapterAddress" type="string">The collateral adapter that holds every lock and emits every event behind this list. `null` when the deployment names no adapter, in which case `pledges` is empty.</ResponseField>
-    <ResponseField name="tokenAddress" type="string">The collateral token the pledges are over.</ResponseField>
+    <ResponseField name="adapterAddress" type="string">The collateral adapter of the first collateral token. `null` when the deployment names no adapter, in which case `pledges` is empty.</ResponseField>
+    <ResponseField name="tokenAddress" type="string">The first collateral token of the market.</ResponseField>
+    <ResponseField name="collateralTokens" type="array">The collateral tokens the list covers, each `{ tokenAddress, name, symbol, isin, decimals, adapterAddress, first, listed }`. A token removed from the desk stays with `listed: false`, because its ended pledges remain in the record. For an asset register it holds only the tokens it imported.</ResponseField>
     <ResponseField name="collateralMode" type="string">`FREEZE` or `CUSTODY`. In `FREEZE` the borrower stays the holder and the balance is restricted in place. In `CUSTODY` the token moved to the adapter, which is a transfer for security rather than a pledge.</ResponseField>
     <ResponseField name="factoryGeneration" type="string">Always `curator`.</ResponseField>
     <ResponseField name="pledgeeUnavailable" type="boolean">True when this adapter does not record a pledgee at all. Every `pledgee` in the list is then `null`, and that is a fact about the adapter rather than a gap in the data.</ResponseField>
@@ -64,7 +67,9 @@ A register does not have to poll this endpoint. [Pledge webhooks](/endpoints/ass
         <ResponseField name="holder" type="string">The wallet whose collateral is locked. In a `FREEZE` market this is the holder the register knows.</ResponseField>
         <ResponseField name="pledgee" type="string">The collateral agent named on the lock. `null` when the adapter does not record a pledgee.</ResponseField>
         <ResponseField name="pledgeeUnavailable" type="boolean">True when `pledgee` is `null` because the adapter does not record one.</ResponseField>
-        <ResponseField name="tokenAddress" type="string">The collateral token, repeated per record.</ResponseField>
+        <ResponseField name="tokenAddress" type="string">The collateral token this pledge is over.</ResponseField>
+        <ResponseField name="tokenSymbol" type="string">Its symbol, or `null` when none is recorded.</ResponseField>
+        <ResponseField name="tokenDecimals" type="integer">Its decimals, or `null` when none are recorded. `amount` and `currentAmount` are base units of this token.</ResponseField>
         <ResponseField name="adapterAddress" type="string">The adapter holding this lock.</ResponseField>
         <ResponseField name="marketAddress" type="string">The market this lock belongs to.</ResponseField>
         <ResponseField name="amount" type="string">Everything ever locked under this reference, in base units. Increases add to it. Decreases, releases, splits and seizures do not reduce it, so it stays the high-water mark.</ResponseField>
@@ -105,7 +110,7 @@ A register does not have to poll this endpoint. [Pledge webhooks](/endpoints/ass
         <ResponseField name="reason" type="string">Why it did not. `null` when it did.</ResponseField>
         <ResponseField name="historyTruncatedBeforeBlock" type="integer">Set when the market's first scan could not find the deployment block. The scan then started 200,000 blocks back from the finalized block, and locks created before this block are missing for good. The value is stored with the index and reported on every response. `null` when the record starts at the deployment block, and for an index started before 18 November 2026.</ResponseField>
         <ResponseField name="unparsedLogsThisScan" type="integer">Adapter logs this scan could not decode. `null` when this request scanned no blocks. Above zero does not mean a pledge is missing. See below.</ResponseField>
-        <ResponseField name="complete" type="boolean">True when this request ran the scan, the scan reached `finalizedBlock` and decoded every log, and the history is not truncated.</ResponseField>
+        <ResponseField name="complete" type="boolean">True when this request ran the scan, the scan reached `finalizedBlock` and decoded every log, and the history is not truncated. On a desk with several tokens the adapter of every further token has to be read to the end as well. `scannedToBlock` and `historyTruncatedBeforeBlock` describe the first token's adapter.</ResponseField>
       </Expandable>
     </ResponseField>
   </Expandable>
@@ -118,6 +123,7 @@ A register does not have to poll this endpoint. [Pledge webhooks](/endpoints/ass
 | `INCREASED` | Collateral added to an existing pledge | |
 | `DECREASED` | Collateral partly or wholly returned to the holder | |
 | `ENFORCED` | Collateral seized in a liquidation | `to`, the recipient |
+| `SOLD_BY_HOLDER` | Collateral the holder sold to [repay the loan](/endpoints/lending/repay-with-collateral). Not a seizure by the lender | `to`, the liquidation router, which passes it to the buyer |
 | `SPLIT_OUT` | Part of this pledge moved to a new reference | `toRef` |
 | `SPLIT_IN` | This pledge was created out of another one | `fromRef` |
 | `FREEZE_SHORTFALL` | The freeze adapter asked the token to unfreeze more than was still frozen for the holder | `requested`, `unfrozen` |
@@ -134,6 +140,8 @@ A `SHORTFALL_BORNE` comes with the `RELEASED` ending of a custody pledge that go
 `endedAt.kind` is `RELEASED` when the adapter returned what was left to the holder: the loan closed, or a liquidation sent the remainder home. A liquidation that seizes part of the collateral and returns the rest in the same transaction shows an `ENFORCED` change followed by a `RELEASED` ending. The restriction is gone and the register entry can come off.
 
 It is `ENFORCED` when a seizure took the last of the collateral. `endedAt.to` is where it went. A partial seizure without a release is not an ending: it lands in `changes` and the pledge keeps standing for the remainder.
+
+It is `SOLD_BY_HOLDER` when the holder sold the last of the collateral to repay the loan. A partial sale lands in `changes` in the same way.
 
 In a `CUSTODY` market a return the token refuses is escrowed in the adapter for the holder to claim later. The pledge still reads `RELEASED`.
 
@@ -153,9 +161,10 @@ The scan reads at most 200,000 blocks per request, in chunks of 10,000, and stop
 | `FINALITY_UNREAD` | The chain's finalized block could not be read |
 | `NO_ADAPTER` | The deployment names no collateral adapter |
 | `ADAPTER_UNREADABLE` | The adapter could not be reached |
+| `MARKET_UNREADABLE` | The market could not be read to tell whether it accepts further collateral tokens |
 | `SCAN_FAILED` | The scan stopped on an error, or a range of adapter logs could not be read. What was read before that is stored |
 
-Records already in the index are returned in all seven cases.
+Records already in the index are returned in all eight cases.
 
 The first scan starts at the market's deployment block when a platform record of the deployment transaction exists. Without one it starts 200,000 blocks back from the finalized block and stores that start as `historyTruncatedBeforeBlock`. When the deployment transaction is recorded but the chain read for it fails, the scan does not start: the response reads `SCAN_FAILED` and a later call tries again.
 
@@ -215,7 +224,6 @@ function fromBaseUnits(value: string, decimals: number): string {
   return fraction ? `${whole}.${fraction}` : whole;
 }
 
-const collateralDecimals = 18;
 const res = await fetch(
   `https://api.trusset.org/lending-external-securities-v2/api/pledges/${marketAddress}?includeEnded=false&limit=200`,
   { headers: { 'X-API-Key': 'trusset_your_key_here' } }
@@ -233,7 +241,8 @@ const entries = data.pledges
   .map((p: any) => ({
     holder: p.holder,
     pledgee: p.pledgee,
-    amount: fromBaseUnits(p.currentAmount, collateralDecimals),
+    token: p.tokenAddress,
+    amount: fromBaseUnits(p.currentAmount, p.tokenDecimals),
     needsReview: p.deliverableUncertain,
     evidence: p.lockedAt.txHash,
     lockedAt: p.lockedAt.at
@@ -247,8 +256,20 @@ const entries = data.pledges
   "success": true,
   "data": {
     "marketAddress": "0x70a0e25c7b768b87e658348b3b577678a173e038",
-    "adapterAddress": "0x8de664140de65aa4da3a819bfa2296da126692f9",
-    "tokenAddress": "0x5b2e4c9a1d7f38e06b4a92c1f0d83e7a64c5b1d9",
+    "adapterAddress": "0x4d2b93f70e18c6a5d34b027fe95c81a6730d77ae",
+    "tokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+    "collateralTokens": [
+      {
+        "tokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+        "name": "ACME Industrial Bond 2031",
+        "symbol": "ACME",
+        "isin": "DE000A2YN900",
+        "decimals": 18,
+        "adapterAddress": "0x4d2b93f70e18c6a5d34b027fe95c81a6730d77ae",
+        "first": true,
+        "listed": true
+      }
+    ],
     "collateralMode": "FREEZE",
     "factoryGeneration": "curator",
     "pledgeeUnavailable": false,
@@ -259,8 +280,10 @@ const entries = data.pledges
         "holder": "0xe119d9413af9d1ddc0c2115c3f160460c8fa28bd",
         "pledgee": "0x417438df36bd223c45ab2db4e7a2eb8af0197f18",
         "pledgeeUnavailable": false,
-        "tokenAddress": "0x5b2e4c9a1d7f38e06b4a92c1f0d83e7a64c5b1d9",
-        "adapterAddress": "0x8de664140de65aa4da3a819bfa2296da126692f9",
+        "tokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+        "tokenSymbol": "ACME",
+        "tokenDecimals": 18,
+        "adapterAddress": "0x4d2b93f70e18c6a5d34b027fe95c81a6730d77ae",
         "marketAddress": "0x70a0e25c7b768b87e658348b3b577678a173e038",
         "amount": "1250000000000000000000",
         "currentAmount": "1250000000000000000000",
@@ -321,8 +344,10 @@ const entries = data.pledges
   "holder": "0xe119d9413af9d1ddc0c2115c3f160460c8fa28bd",
   "pledgee": "0x417438df36bd223c45ab2db4e7a2eb8af0197f18",
   "pledgeeUnavailable": false,
-  "tokenAddress": "0x5b2e4c9a1d7f38e06b4a92c1f0d83e7a64c5b1d9",
-  "adapterAddress": "0x8de664140de65aa4da3a819bfa2296da126692f9",
+  "tokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+  "tokenSymbol": "ACME",
+  "tokenDecimals": 18,
+  "adapterAddress": "0x4d2b93f70e18c6a5d34b027fe95c81a6730d77ae",
   "marketAddress": "0x70a0e25c7b768b87e658348b3b577678a173e038",
   "amount": "500000000000000000000",
   "currentAmount": "0",

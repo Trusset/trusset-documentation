@@ -1,0 +1,383 @@
+---
+title: 'Add Collateral Token'
+api: 'POST /lending-external-securities-v2/api/markets/{marketId}/collateral-tokens'
+description: 'Accept a further security token as collateral on a credit desk'
+---
+
+Builds the transaction that adds one collateral token to a credit desk, and confirms it with `txHash`. The transaction creates a price oracle and a collateral adapter for the token and records its own loan to value, liquidation terms and caps.
+
+Loans can use the token seven days after the transaction. The notice gives everyone who lends into the desk time to see the token before their money stands behind it. A desk that has no lender of record yet takes no token here: name its tokens in `furtherCollateral` on [Deploy Market](/endpoints/lending/deploy-market#further-collateral-tokens), where they have no notice period.
+
+Only a wallet that holds `DEFAULT_ADMIN_ROLE` on the market can sign. A [function permission](/endpoints/lending/set-permissions) is not enough, because the call names who prices the token.
+
+<Warning>
+  An open token can back loans at once. Finish the steps in `beforeOpening` during the notice period. A token whose adapter or router is not admitted, or whose price is stale, cannot be pledged or liquidated.
+</Warning>
+
+## What the Desk Accepts
+
+| Rule | Refused with |
+|---|---|
+| The desk has a lender of record | `MARKET_PENDING_CURATOR` |
+| The market and its liquidation router run an implementation that knows several tokens | `DESK_UPGRADE_REQUIRED`, `ROUTER_UPGRADE_REQUIRED` |
+| The desk holds fewer than 31 further tokens | `COLLATERAL_LIMIT_REACHED` |
+| The token is imported on your instance and passes the token checks of [Deploy Market](/endpoints/lending/deploy-market) for the desk's collateral mode | The code of the check |
+| The token is not the desk's settlement token (stablecoin) | `COLLATERAL_NOT_ACCEPTED`, reason `SETTLEMENT_TOKEN` |
+| The token follows the standard of the first token: either all tokens of a desk name an identity registry, or none does | `COLLATERAL_NOT_ACCEPTED`, reason `TOKEN_STANDARD` |
+| On a `CUSTODY` desk, the register provider has not excluded custody for the token | `COLLATERAL_NOT_ACCEPTED`, reason `CUSTODY_MODE_EXCLUDED` |
+
+The collateral mode and the price source are those of the desk and cannot be chosen for one token. On a `NAV`, `MARKET` or `FIXED` desk send `initialPrice`. On an `ORACLE` desk send `oracleAddress`.
+
+An older market or router keeps its single token until its admin upgrades it. See [Upgrade Market](/endpoints/lending/upgrade-market).
+
+## Path Parameters
+
+<ParamField path="marketId" type="string" required>The market's record ID, as `id` on [List Markets](/endpoints/lending/list-markets), not its contract address. See [Market IDs](/endpoints/lending/list-markets#market-ids).</ParamField>
+
+## Body Parameters
+
+<ParamField body="tokenAddress" type="string" required>The token to add. On the confirm call it is optional, and needed only when one transaction added several tokens.</ParamField>
+
+<ParamField body="oracleOwner" type="string" required>The wallet that owns the token's price oracle and manages its signers. It cannot be the market itself.</ParamField>
+
+<ParamField body="priceSigner" type="string" required>The wallet that publishes the token's price. Name a wallet outside the issuer to avoid a conflict of interest.</ParamField>
+
+<ParamField body="initialPrice" type="string">
+  Opening price of one whole token in the settlement asset, as a decimal string greater than zero. Required on a `NAV`, `MARKET` or `FIXED` desk, with at most as many decimal places as the settlement asset. On a `FIXED` desk it is the price for the life of the desk. See [Fixed price](/endpoints/lending/deploy-market#fixed-price).
+</ParamField>
+
+<ParamField body="oracleAddress" type="string">The external feed the token's oracle reads. Required on an `ORACLE` desk, refused on every other.</ParamField>
+
+<ParamField body="collateralFactor" type="integer" required>Maximum loan to value for new borrowing, in basis points. 0 to 9000. `0` adds the token without opening it to credit.</ParamField>
+
+<ParamField body="liquidationThreshold" type="integer" required>Loan to value at which a loan becomes liquidatable, in basis points. At most 9500, and greater than `collateralFactor`.</ParamField>
+
+<ParamField body="liquidationPenalty" type="integer" required>Penalty on liquidated debt, in basis points. 0 to 5000.</ParamField>
+
+<ParamField body="maxTotalCollateral" type="string" default="0">Cap on the pledged amount across the desk, as a decimal string in token units. `"0"` means uncapped.</ParamField>
+
+<ParamField body="maxUserCollateral" type="string" default="0">Cap on the pledged amount per borrower, as a decimal string in token units. `"0"` means uncapped.</ParamField>
+
+<ParamField body="payouts" type="string | object">
+  `CUSTODY` desks only. `"DETECT"`, or `{ asset, source, claimFunction }`, so the token's adapter passes coupons and dividends to the borrower. The rules are those of [Payouts on a custody market](/endpoints/lending/deploy-market#payouts-on-a-custody-market). It cannot be changed later.
+</ParamField>
+
+<ParamField body="acknowledgeFixedPriceMismatch" type="boolean">`FIXED` desks only. `true` accepts an `initialPrice` that differs from the instrument's nominal times its redemption percent.</ParamField>
+
+<ParamField body="signerAddress" type="string">The wallet you intend to sign with. It must be a verified wallet of your instance that holds `DEFAULT_ADMIN_ROLE`. Omit it to use the first wallet that does.</ParamField>
+
+<ParamField body="txHash" type="string">Hash of the transaction you broadcast for this operation. Send it to confirm the transaction and record the result. Omit it to receive the calldata.</ParamField>
+
+The body is strict. A field that is not listed here is refused with `VALIDATION_ERROR`.
+
+## Before the Token Opens
+
+`beforeOpening` lists what this token still needs. The entries depend on the desk:
+
+| `step` | Built when | What to do |
+|---|---|---|
+| `grantAdapterAgentRole` | `FREEZE` desk | The token's agent admin gives the token's adapter the agent role |
+| `authorizeAdapterOnToken` | `CUSTODY` desk, token with a contract allow list | The token's compliance admin allows the adapter |
+| `verifyAdapterAsHolder` | `CUSTODY` desk, any other token | The register operator admits the adapter as a holder |
+| `verifyRouterAsHolder` | The liquidation router is not admitted on the token, or that could not be read | The register operator admits the router, so it can receive seized collateral |
+| `publishPrice` | `NAV` or `MARKET` desk | The price signer publishes a price when the token opens. The opening price is stale by then |
+| `setSaleBid` | The router sells at once ([atomic mode](/endpoints/lending/get-atomic-sale)), or its mode could not be read | The sale recipient posts a bid for this token with [Set Sale Bid](/endpoints/lending/set-sale-bid). Without one the token cannot be liquidated |
+| `setAuctionModule` | Dutch auctions are on | The market admin wires an auction venue for this token with [Wire Auction Module](/endpoints/lending/wire-auction-module) |
+
+The confirmed response carries the adapter and router steps with their calldata in `setup`. Sign them with [Configure Market](/endpoints/lending/configure-market) and send `tokenAddress`. [Get Configuration Status](/endpoints/lending/get-configuration-status) with the same `tokenAddress` shows what is still open.
+
+[Attest Asset Data](/endpoints/lending/attest-asset-data) again after adding a token. The attested bundle describes the tokens the desk had when it was signed, and [Get Asset Data](/endpoints/lending/get-asset-data) reports the added one as not described until then.
+
+## Response Fields
+
+The calldata response:
+
+<ResponseField name="data" type="object">
+  <Expandable>
+    <ResponseField name="action" type="string">`SIGN_TRANSACTION`.</ResponseField>
+    <ResponseField name="transaction" type="object">Unsigned `listCollateral` transaction, `{ to, data, value, chainId }`, addressed to the market.</ResponseField>
+    <ResponseField name="functionName" type="string">`listCollateral`.</ResponseField>
+    <ResponseField name="requiredRole" type="string">`DEFAULT_ADMIN_ROLE`.</ResponseField>
+    <ResponseField name="heldByThisInstance" type="boolean">Always `true`: the call is refused when no wallet of your instance can sign.</ResponseField>
+    <ResponseField name="signerAddress" type="string">The wallet the transaction was checked for. Sign with it.</ResponseField>
+    <ResponseField name="listing" type="object">
+      The token as the transaction adds it.
+      <Expandable>
+        <ResponseField name="tokenAddress" type="string">Token contract, lowercased.</ResponseField>
+        <ResponseField name="symbol" type="string">Token symbol.</ResponseField>
+        <ResponseField name="decimals" type="integer">Token decimals.</ResponseField>
+        <ResponseField name="initialPrice" type="string | null">Opening price in the settlement asset. `null` on an `ORACLE` desk.</ResponseField>
+        <ResponseField name="externalOracle" type="object">`ORACLE` only. The probed feed, as on [Deploy Market](/endpoints/lending/deploy-market).</ResponseField>
+        <ResponseField name="fixedPrice" type="object">`FIXED` only. The fixed price and its check against the instrument, as on [Deploy Market](/endpoints/lending/deploy-market).</ResponseField>
+        <ResponseField name="payouts" type="object">Present when `payouts` was sent: the payout hook of the token's adapter.</ResponseField>
+        <ResponseField name="collateralFactor" type="string">Basis points.</ResponseField>
+        <ResponseField name="liquidationThreshold" type="string">Basis points.</ResponseField>
+        <ResponseField name="liquidationPenalty" type="string">Basis points.</ResponseField>
+        <ResponseField name="maxTotalCollateral" type="string">Token units. `0.0` means uncapped.</ResponseField>
+        <ResponseField name="maxUserCollateral" type="string">Token units. `0.0` means uncapped.</ResponseField>
+        <ResponseField name="oracleOwner" type="string">Lowercased.</ResponseField>
+        <ResponseField name="priceSigner" type="string">Lowercased.</ResponseField>
+        <ResponseField name="priceSource" type="string">The desk's price source.</ResponseField>
+      </Expandable>
+    </ResponseField>
+    <ResponseField name="sources" type="object">`{ oracleImpl, adapterDeployer }`: the factory code the signature agrees to. If the factory changes it before the transaction mines, the transaction reverts.</ResponseField>
+    <ResponseField name="noticeDays" type="integer">`7`.</ResponseField>
+    <ResponseField name="beforeOpening" type="array">`{ step, description }` entries. See [Before the Token Opens](#before-the-token-opens).</ResponseField>
+    <ResponseField name="warnings" type="array">Plain sentences to show before signing. They cover a fixed price, a `CUSTODY` token without `payouts` and an instrument that matures before the desk's loans must end. They also cover a price signer that is a wallet of your instance.</ResponseField>
+    <ResponseField name="confirmWith" type="object">`{ endpoint, field }`: this route, `txHash` as the field.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+The confirmed response:
+
+<ResponseField name="data" type="object">
+  <Expandable>
+    <ResponseField name="txHash" type="string">Transaction hash.</ResponseField>
+    <ResponseField name="signedBy" type="string">The wallet that signed.</ResponseField>
+    <ResponseField name="collateralToken" type="object">The token as [List Collateral Tokens](/endpoints/lending/list-collateral-tokens) returns it, with `opensAt`. The live fields are `null` here, except `signerAuthorized`, which is `true` when the price signer you named is a wallet of your instance.</ResponseField>
+    <ResponseField name="setup" type="object | null">
+      What the token contract still has to allow. `null` when it could not be read. Read it again with [Get Configuration Status](/endpoints/lending/get-configuration-status).
+      <Expandable>
+        <ResponseField name="tokenAddress" type="string">Token contract.</ResponseField>
+        <ResponseField name="symbol" type="string | null">Token symbol.</ResponseField>
+        <ResponseField name="oracleAddress" type="string">The token's price oracle.</ResponseField>
+        <ResponseField name="adapterAddress" type="string">The token's adapter.</ResponseField>
+        <ResponseField name="collateralAuthStatus" type="object">Whether the adapter is admitted, and what is required.</ResponseField>
+        <ResponseField name="configurationSteps" type="array">Open steps, each with `step`, `description`, `requiredRole` and `requiredBy`.</ResponseField>
+        <ResponseField name="configurationCalldata" type="object">Calldata keyed by step.</ResponseField>
+        <ResponseField name="holderOnboarding" type="object">Register steps a wallet of your instance can sign itself, keyed by step.</ResponseField>
+      </Expandable>
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+The confirmation is written to the audit log as `LENDING_COLLATERAL_LISTED`. It is safe to repeat.
+
+<RequestExample>
+```bash cURL
+curl -X POST "https://api.trusset.org/lending-external-securities-v2/api/markets/{marketId}/collateral-tokens" \
+  -H "X-API-Key: trusset_your_key_here" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "tokenAddress": "0x4edb883598e5dbd5b78810b0d084e4311e33e596",
+    "initialPrice": "98.40",
+    "oracleOwner": "0x4e92b5f4d8676bc2c7ca2a81398ef6a39111ca33",
+    "priceSigner": "0xe45d3ede8a1b7bc5cc02fb52985b33d129bbcaae",
+    "collateralFactor": 7000,
+    "liquidationThreshold": 8000,
+    "liquidationPenalty": 500,
+    "maxTotalCollateral": "10000"
+  }'
+```
+```typescript TypeScript
+const url = `https://api.trusset.org/lending-external-securities-v2/api/markets/${marketId}/collateral-tokens`;
+const headers = { 'X-API-Key': 'trusset_your_key_here', 'Content-Type': 'application/json' };
+
+const build = await fetch(url, {
+  method: 'POST',
+  headers,
+  body: JSON.stringify({
+    tokenAddress: '0x4edb883598e5dbd5b78810b0d084e4311e33e596',
+    initialPrice: '98.40',
+    oracleOwner,
+    priceSigner,
+    collateralFactor: 7000,
+    liquidationThreshold: 8000,
+    liquidationPenalty: 500,
+    maxTotalCollateral: '10000'
+  })
+});
+const { data: calldata } = await build.json();
+
+const tx = await adminWallet.sendTransaction(calldata.transaction);
+await tx.wait();
+
+const confirm = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ txHash: tx.hash }) });
+const { data } = await confirm.json();
+console.log(data.collateralToken.opensAt, data.setup?.configurationSteps);
+```
+</RequestExample>
+
+<ResponseExample>
+```json Calldata Response
+{
+  "success": true,
+  "data": {
+    "action": "SIGN_TRANSACTION",
+    "transaction": {
+      "to": "0x70a0e25c7b768b87e658348b3b577678a173e038",
+      "data": "0x...",
+      "chainId": 11155111,
+      "value": "0"
+    },
+    "functionName": "listCollateral",
+    "requiredRole": "DEFAULT_ADMIN_ROLE",
+    "heldByThisInstance": true,
+    "signerAddress": "0x1234f9a07c6b53d81e2a4f70c9b385d6014a7e52",
+    "listing": {
+      "tokenAddress": "0x4edb883598e5dbd5b78810b0d084e4311e33e596",
+      "symbol": "NORD32",
+      "decimals": 18,
+      "initialPrice": "98.4",
+      "collateralFactor": "7000",
+      "liquidationThreshold": "8000",
+      "liquidationPenalty": "500",
+      "maxTotalCollateral": "10000.0",
+      "maxUserCollateral": "0.0",
+      "oracleOwner": "0x4e92b5f4d8676bc2c7ca2a81398ef6a39111ca33",
+      "priceSigner": "0xe45d3ede8a1b7bc5cc02fb52985b33d129bbcaae",
+      "priceSource": "NAV"
+    },
+    "sources": {
+      "oracleImpl": "0x9c1c42f06169ec13b770a7e96c75254b4376df84",
+      "adapterDeployer": "0xfdf6da413a92a87498e9d3d099c2225606fa9308"
+    },
+    "noticeDays": 7,
+    "beforeOpening": [
+      {
+        "step": "grantAdapterAgentRole",
+        "description": "Give the new freeze adapter the agent role on NORD32."
+      },
+      {
+        "step": "verifyRouterAsHolder",
+        "description": "Admit the liquidation router as a holder of NORD32, so it can receive seized collateral."
+      },
+      {
+        "step": "publishPrice",
+        "description": "Let the price signer publish a fresh price for NORD32 when it opens. The starting price will be stale by then."
+      }
+    ],
+    "warnings": [],
+    "confirmWith": {
+      "endpoint": "POST /lending-external-securities-v2/api/markets/cmssh7p1k0001cghxq2m4v8rz/collateral-tokens",
+      "field": "txHash"
+    }
+  }
+}
+```
+```json Confirmed Response
+{
+  "success": true,
+  "data": {
+    "txHash": "0x6227e99b453b78d093e5f6c96104abc3714830ea8ae4ba61d9823e80e96385f5",
+    "signedBy": "0x1234f9a07c6b53d81e2a4f70c9b385d6014a7e52",
+    "collateralToken": {
+      "tokenAddress": "0x4edb883598e5dbd5b78810b0d084e4311e33e596",
+      "name": "Nordwind Green Bond 2032",
+      "symbol": "NORD32",
+      "isin": "DE000A4NRD35",
+      "decimals": 18,
+      "first": false,
+      "oracleAddress": "0x9441eb7760e0984b5beac1d34d7e55641136d2d7",
+      "adapterAddress": "0xd9af4e619b3db4a751cc80ea936c21761bcf0620",
+      "tradingVenueAddress": null,
+      "externalOracleFeed": null,
+      "collateralFactor": "7000",
+      "liquidationThreshold": "8000",
+      "liquidationBonus": "500",
+      "maxTotalCollateral": "10000.0",
+      "maxUserCollateral": "0.0",
+      "totalCollateral": null,
+      "price": null,
+      "priceUpdatedAt": null,
+      "priceStale": null,
+      "signerAuthorized": null,
+      "listed": true,
+      "open": false,
+      "opensAt": "2026-10-19T09:14:24.000Z",
+      "listedTxHash": "0x6227e99b453b78d093e5f6c96104abc3714830ea8ae4ba61d9823e80e96385f5"
+    },
+    "setup": {
+      "tokenAddress": "0x4edb883598e5dbd5b78810b0d084e4311e33e596",
+      "symbol": "NORD32",
+      "oracleAddress": "0x9441eb7760e0984b5beac1d34d7e55641136d2d7",
+      "adapterAddress": "0xd9af4e619b3db4a751cc80ea936c21761bcf0620",
+      "collateralAuthStatus": {
+        "mode": "FREEZE",
+        "adapterAuthorized": false,
+        "interfaceSupported": true,
+        "requirement": "adapter_must_hold_agent_role"
+      },
+      "configurationSteps": [
+        {
+          "step": "grantAdapterAgentRole",
+          "description": "Grant agent role to freeze adapter on the security token",
+          "requiredRole": "TOKEN_AGENT_ADMIN",
+          "requiredBy": "0x1234f9a07c6b53d81e2a4f70c9b385d6014a7e52"
+        }
+      ],
+      "configurationCalldata": {
+        "grantAdapterAgentRole": {
+          "to": "0x4edb883598e5dbd5b78810b0d084e4311e33e596",
+          "data": "0x...",
+          "description": "Grant agent role to freeze adapter on the security token",
+          "value": "0",
+          "chainId": 11155111
+        }
+      },
+      "holderOnboarding": {}
+    }
+  }
+}
+```
+```json Error - Market Upgrade Required
+{
+  "success": false,
+  "error": {
+    "code": "DESK_UPGRADE_REQUIRED",
+    "message": "This desk runs code that takes one collateral token only. Upgrade the desk first, then list further tokens."
+  }
+}
+```
+```json Error - Token Standard
+{
+  "success": false,
+  "error": {
+    "code": "COLLATERAL_NOT_ACCEPTED",
+    "message": "NORD32 follows another token standard than the first token of this desk. A desk takes either tokens with an identity registry or tokens without one.",
+    "details": {
+      "tokenAddress": "0x4edb883598e5dbd5b78810b0d084e4311e33e596",
+      "reason": "TOKEN_STANDARD"
+    }
+  }
+}
+```
+</ResponseExample>
+
+## Error Codes
+
+| Code | HTTP | Cause |
+|---|---|---|
+| `VALIDATION_ERROR` | `400` | A field is missing, malformed or not listed on this page. `message` names it |
+| `INVALID_INITIAL_PRICE` | `400` | `initialPrice` is missing on a `NAV`, `MARKET` or `FIXED` desk, carries more decimal places than the settlement asset, or rounds to zero |
+| `ORACLE_ADDRESS_REQUIRED` | `400` | `oracleAddress` is missing on an `ORACLE` desk |
+| `ORACLE_ADDRESS_NOT_APPLICABLE` | `400` | `oracleAddress` was sent on a desk that is not an `ORACLE` desk |
+| `INVALID_CONFIG` | `400` | `collateralFactor` is above 9000, `liquidationThreshold` is above 9500 or not greater than `collateralFactor`, or `liquidationPenalty` is above 5000 |
+| `INVALID_ORACLE_OWNER` | `400` | `oracleOwner` is the zero address, fails its checksum or is the market itself |
+| `INVALID_PRICE_SIGNER` | `400` | `priceSigner` is the zero address or fails its checksum |
+| `NO_MARKET_ADDRESS` | `400` | The market has no on-chain address recorded |
+| `MISSING_MARKET_ID` | `400` | `marketId` is longer than 100 characters |
+| `TX_WRONG_ARGS` | `400` | The confirmed transaction added no token to this market, not the one named in `tokenAddress`, or several while `tokenAddress` was left out |
+| `NOT_MARKET_ADMIN` | `403` | No verified wallet of your instance holds `DEFAULT_ADMIN_ROLE` on the market |
+| `SIGNER_NOT_AUTHORIZED` | `403` | `signerAddress` does not hold `DEFAULT_ADMIN_ROLE`, or is not a verified wallet of your instance. `details.candidates` lists the wallets that can sign |
+| `MARKET_NOT_FOUND` | `404` | No market with this ID on your instance. See [Market IDs](/endpoints/lending/list-markets#market-ids) |
+| `COLLATERAL_NOT_LISTED` | `404` | The confirmed token was removed from the desk after this transaction |
+| `COLLATERAL_NOT_LISTED` | `409` | The confirmed token was removed and added again after this transaction. Confirm the later one |
+| `MARKET_PENDING_CURATOR` | `409` | The market has no lender of record yet |
+| `DESK_UPGRADE_REQUIRED` | `409` | The market runs an implementation that takes one collateral token. Upgrade it with [Upgrade Market](/endpoints/lending/upgrade-market) |
+| `ROUTER_UPGRADE_REQUIRED` | `409` | The liquidation router knows one collateral token. Upgrade it with `target: "router"` |
+| `COLLATERAL_ALREADY_LISTED` | `409` | The desk already accepts this token |
+| `COLLATERAL_LIMIT_REACHED` | `409` | The desk already holds 31 further tokens. `details.maxFurther` carries the limit |
+| `COLLATERAL_NOT_ACCEPTED` | `400` | The token is the settlement token of the desk. `details.reason` is `SETTLEMENT_TOKEN` |
+| `COLLATERAL_NOT_ACCEPTED` | `409` | The token does not fit the desk. `details.reason` is `TOKEN_STANDARD`, `CUSTODY_MODE_EXCLUDED` or `DECIMALS` (the token states no decimals, or more than 36) |
+| `COLLATERAL_SOURCE_CHANGED` | `409` | The factory changed its oracle or adapter code since the calldata was built. Request it again |
+| `TX_WOULD_REVERT` | `409` | The network refuses the transaction, so it was not handed out |
+| `COLLATERAL_LIST_FAILED` | `500` | The token could not be added and no more specific code applied |
+| `MARKET_STATE_UNAVAILABLE` | `503` | The market, the router or the token could not be read, or the network does not show the confirmed transaction yet. Send the same request again shortly |
+| `FACTORY_READ_FAILED` | `503` | The lending factory could not be read. Retry shortly |
+| `CHAIN_UNAVAILABLE` | `503` | The network did not answer. Retry shortly |
+| `SERVICE_UNAVAILABLE` | `503` | The market's records could not be reached. Retry shortly |
+
+The token, payout, feed, fixed price and maturity checks of [Deploy Market](/endpoints/lending/deploy-market#error-codes) run here too and answer with the same codes. `message` then starts with the token symbol, and `details.tokenAddress` names the token.
+
+Confirming with `txHash` can also return any [transaction verification error](/endpoints/introduction#confirm-a-transaction).

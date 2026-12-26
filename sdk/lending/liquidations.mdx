@@ -19,9 +19,10 @@ There is no auto-sell for external securities. In two-step mode, collateral that
 |---|---|---|
 | `liquidate` | The liquidator | `LIQUIDATOR_ROLE` on the market, or a connected liquidation bot |
 | `setAtomicMode` | The router administrator | `DEFAULT_ADMIN_ROLE` on the router |
-| `setSaleBid` | The sale recipient | None. The router accepts the bid only from the sale recipient |
-| `sell`, `withdrawCollateralForSale`, `reportPartialSale`, `settle` | The router operator | `OPERATOR_ROLE` on the router |
-| `close`, `reopen` | The router administrator | `DEFAULT_ADMIN_ROLE` on the router |
+| `setRepaySales` | The router administrator | `DEFAULT_ADMIN_ROLE` on the router |
+| `setSaleBid`, `setRepayBid` | The sale recipient | None. The router accepts a bid only from the sale recipient |
+| `sell`, `withdrawCollateralForSale`, `reportPartialSale`, `settle`, `batchSettle` | The router operator | `OPERATOR_ROLE` on the router |
+| `returnCollateral`, `close`, `reopen` | The router administrator | `DEFAULT_ADMIN_ROLE` on the router |
 | `handleTimeout` | The market admin | `DEFAULT_ADMIN_ROLE` on the market |
 
 Any wallet that holds the role works, self-custody or regulated custodian, no preference. A wallet that holds the step's function permission, on the router or on the market for `handleTimeout`, passes as well, and the prepared payload then carries `heldBy: 'PERMISSION'` and the `permission`. With `{ signer }` the SDK names the signer's wallet, so the API checks that wallet. Without a signer, pass `signerAddress`, or the API checks your instance's primary verified wallet. `reopen` takes no signer address: the API checks the primary verified wallet, so sign it with that wallet.
@@ -51,15 +52,34 @@ console.log(role.granted)
 ```typescript
 const scan = await trusset.lending.liquidations.liquidatable(marketId)
 for (const loan of scan.liquidatableLoans) {
-  console.log(loan.loanId, loan.trigger, loan.healthFactor)
+  console.log(loan.loanId, loan.collateralTokenSymbol, loan.trigger, loan.healthFactor)
 }
+if (scan.readFailed) console.log('Partial scan', scan.complete)
 ```
 
 <Warning>
-  A failed chain read is not reported as an error. When the market's loan counter cannot be read, the response carries `totalActiveLoans: 0` and empty lists, and a loan whose own read fails is left out. An empty `liquidatableLoans` is therefore not proof that the book is healthy.
+  A failed chain read is not raised as an error. `readFailed: true` says the lists show only what was read, and `complete` says which of the loans, their terms and the auctions were read in full. An empty `liquidatableLoans` is proof of a healthy book only while `readFailed` is `false`.
 </Warning>
 
 Health factors use the oracle's stored price. When that price is stale, the figures are stale too, and `liquidate` refuses every loan with `PRICE_STALE`. Push a current price through the [oracle](/sdk/lending/oracle) first. A loan with an open auction appears under `auctionedLoans` instead, and `liquidate` refuses it until the auction clears or is settled.
+
+`triggerCheck` checks the health of the loans on every market of your instance in one call. It signs nothing and returns the transaction for each loan, built for the wallet in `signerAddress`.
+
+```typescript
+const check = await trusset.lending.liquidations.triggerCheck({ signerAddress: walletAddress })
+console.log(check.note, check.liquidatableLoans, check.staleMarkets, check.priceUnreadableMarkets, check.failedMarkets)
+
+for (const market of check.results) {
+  if (market.error !== undefined) {
+    console.log('Not checked', market.marketId, market.error)
+    continue
+  }
+  if (market.readFailed) console.log('Partly read', market.marketId)
+  for (const loan of market.loans) console.log(loan.loanId, loan.collateralTokenSymbol, loan.actionable, loan.blockedBy?.code)
+}
+```
+
+`liquidatableLoans: 0` is no all-clear while a market is stale, unreadable or only partly read. `note` says so in words. Loans past their term with healthy collateral appear only on `liquidatable`.
 
 ## Liquidate a loan
 
@@ -97,7 +117,7 @@ Settle once the sale is done. `usdcProceeds` is the final payment in the borrow 
 
 ```typescript
 const settled = await trusset.lending.liquidations.settle(liquidationId, { marketId, usdcProceeds: '600' }, { signer: operator })
-console.log(settled.finalLegProceeds, settled.settlement?.shortfall, settled.surplus)
+console.log(settled.finalLegProceeds, settled.settlement?.shortfall, settled.settlement?.surplusHeld, settled.surplus)
 ```
 
 <Warning>
@@ -113,11 +133,39 @@ await trusset.lending.liquidations.settle(liquidationId, { marketId, usdcProceed
 
 A zero settlement is refused with `SALE_NOT_REPORTED` when all collateral left the router and no sale was reported, and with `NO_PROCEEDS_COLLECTED` when nothing was collected at all.
 
-The market keeps at most what the position owed at seizure plus the penalty. Anything above that is surplus and goes to the borrower's wallet. When the settlement token (stablecoin) refuses that transfer, the market escrows the surplus for the borrower to claim through [loans](/sdk/lending/loans). A shortfall draws on the [insurance fund](/sdk/lending/insurance) in the same transaction, and only principal neither the sale nor the fund covers is the pool's loss, reported as `settlement.shortfall`.
+`batchSettle` settles 1 to 20 records of one market with one approval and one transaction. The router skips a record it cannot settle instead of reverting, so read `skipped`:
+
+```typescript
+const batch = await trusset.lending.liquidations.batchSettle(marketId, {
+  liquidations: [
+    { liquidationId: '14', usdcProceeds: '21400' },
+    { liquidationId: '15', usdcProceeds: '15000' },
+  ],
+}, { signer: operator })
+
+for (const row of batch.settlements) console.log(row.liquidationId, row.shortfall, row.surplusHeld)
+for (const skip of batch.skipped) console.log(skip.liquidationId, skip.reason, skip.message)
+```
+
+Collateral that cannot be sold can go back to the borrower. The debt does not change, and the transfer cannot be reversed. The router administrator signs:
+
+```typescript
+await trusset.lending.liquidations.returnCollateral(liquidationId, { marketId, amount: '20' }, { signer: admin })
+```
+
+The market pays the proceeds of a loan in a fixed order:
+
+1. The claim of the record itself.
+2. What the pool still lacks on other seizures of the same loan, principal before interest.
+3. What the insurance fund advanced.
+4. The penalties.
+5. The debt still standing on the loan, and the penalty on what was cleared.
+
+Only when the loan owes nothing does the rest go to the borrower. While another sale of the same loan is open, the credit desk holds everything beyond the open claims of the pool and the advance of the insurance fund. It pays penalties and open debt first and is not yet money of the borrower. `settlement.surplusHeld` carries it on a settlement, and `surplus.held` on an atomic sale. A further seizure of the last collateral uses it first, for the debt that collateral leaves open. `heldUsedAtSeizure` names the amount on that record. A market whose `multiCollateral` reads `false` runs an earlier implementation: it holds nothing and pays each record on its own, see [the order of payment](/endpoints/lending/introduction#surplus-shortfall-and-write-off). When the settlement token (stablecoin) refuses the payout, the market escrows it for the borrower to claim through [loans](/sdk/lending/loans#reclaim-escrowed-collateral-and-surplus). A shortfall draws on the [insurance fund](/sdk/lending/insurance) in the same transaction, and only principal neither the sale nor the fund covers is the pool's loss, reported as `settlement.shortfall`.
 
 ## Sell atomically to the sale recipient
 
-The atomic sale sells seized collateral to the sale recipient at its standing bid and settles the record in the same transaction. The current router sells atomically only on a live market price (`MARKET`). Atomic routers deployed before that rule sell on any price source. Where the router does not sell, the API refuses with `ATOMIC_SALE_UNAVAILABLE` and liquidations settle two-step. `saleBasis` says which case applies.
+The atomic sale sells seized collateral to the sale recipient at its standing bid and settles the record in the same transaction. An upgraded router sells at every price source. An older one may sell only on a live market price (`MARKET`) until its administrator upgrades it. Where the router does not sell, the API refuses with `ATOMIC_SALE_UNAVAILABLE` and liquidations settle two-step. `saleBasis` says which case applies.
 
 <Warning>
   In atomic mode a liquidation succeeds only while the sale recipient can buy. Without a live bid, enough allowance and balance, or a fresh price, every liquidation reverts and loans stay liquidatable, including loans the pool is losing money on. Read the state before switching, and switch back to two-step when the sale recipient stops bidding.
@@ -132,6 +180,8 @@ The sale recipient can also be the lender of record, the collateral agent, the l
 
 ### Post the standing bid
 
+Each collateral token has its own bid. Name the token with `tokenAddress`, or leave it out for the first one. In atomic mode a loan on a token without a usable bid cannot be liquidated, and `atomicSale` names that token in `warnings` with `TOKEN_BID_MISSING`. `tokens` lists every token with its bid.
+
 The sale recipient posts a bid as basis points of the oracle price, with an expiry. The money stays in its wallet: the router takes the payment from its allowance only when a sale executes. Send `allowance` to add the approve step, and keep both the allowance and the expiry short.
 
 ```typescript
@@ -145,6 +195,15 @@ console.log(bid.currentBid?.live, bid.allowance?.amount)
 </Warning>
 
 The SDK accepts `priceFactorBps` of `0`, or from `9500` to `20000`, and requires `validUntil` in Unix seconds for any bid above `0`. Withdraw the bid with `priceFactorBps: 0`, and send `allowance: '0'` with it to revoke the approval too. The SDK refuses a withdrawal that would raise the allowance at the same time, because that plan ends on an approval the API cannot confirm.
+
+```typescript
+await trusset.lending.liquidations.setSaleBid(marketId, {
+  tokenAddress: secondToken,
+  priceFactorBps: 9900,
+  validUntil: Math.floor(Date.now() / 1000) + 3600,
+  allowance: '250000',
+}, { signer })
+```
 
 ### Switch the router to atomic mode
 
@@ -164,15 +223,50 @@ Read `warnings` on the prepared transaction before you sign. `DUTCH_AUCTIONS_ON`
 
 ```typescript
 const sold = await trusset.lending.liquidations.sell(liquidationId, { marketId }, { signer: operator })
-console.log(sold.payment, sold.buyer, sold.surplus.returned, sold.settlement.shortfall)
+console.log(sold.payment, sold.buyer, sold.surplus.returned, sold.surplus.held, sold.settlement.shortfall)
 ```
 
 The router sells only a whole record. Once any of its collateral left the router, the record is refused with `COLLATERAL_ALREADY_OUT_FOR_SALE` and settles two-step.
 
+## Let borrowers repay with collateral
+
+With repay sales on, a borrower can sell the loan's own collateral to the sale recipient and repay with the proceeds. See [Repay with collateral](/sdk/lending/loans#repay-with-collateral). Every router starts with it off.
+
+<Warning>
+  The borrower chooses the moment of the sale, so the sale recipient carries the risk of a price that moved since it was published. Keep `maxPriceAge` short and `budget` at what the wallet is meant to buy.
+</Warning>
+
+It takes two signatures. The router administrator, or a wallet with the `setRepaySales` [permission](/sdk/lending/permissions), switches it on. The sale recipient posts a repay bid for each collateral token it buys.
+
+```typescript
+await trusset.lending.liquidations.setRepaySales(marketId, { enabled: true }, { signer: admin })
+
+const posted = await trusset.lending.liquidations.setRepayBid(marketId, {
+  tokenAddress: secondToken,
+  priceFactorBps: 9900,
+  validUntil: Math.floor(Date.now() / 1000) + 30 * 86400,
+  budget: '250000',
+  maxPriceAge: 3600,
+}, { signer: saleRecipient })
+
+console.log(posted.currentBid, posted.funding?.message)
+```
+
+`priceFactorBps` runs from `9500` to `20000`, and `0` withdraws the bid. `budget` is the most the bid spends in the settlement token, and `maxPriceAge` the oldest price it accepts, at least 60 seconds. When the switch already stands where you want it, nothing is signed and the result carries `alreadySet: true`.
+
+Repay bids and sale bids draw on one allowance and one balance of the sale recipient. The plan approves the repay budgets on top of what liquidations already use. `repaySales` reads the switch, the bid of every token and the funding:
+
+```typescript
+const repay = await trusset.lending.liquidations.repaySales(marketId)
+
+for (const token of repay.tokens) console.log(token.collateralTokenSymbol, token.ready, token.code, token.reason)
+console.log(repay.enabled, repay.funding?.allowance, repay.funding?.balanceShort)
+```
+
 ## Write off a liquidation that never settles
 
 <Warning>
-  Write-off does not touch the liquidation router. Whatever collateral the router still holds stays there, and this API refuses every further action on a written-off record. Withdraw that collateral for sale before writing off, otherwise it is stranded as far as this API is concerned.
+  Write-off does not touch the liquidation router. Whatever collateral the router still holds stays there. The router operator can still sell and settle it while the router record is open, and the money then counts as late proceeds.
 </Warning>
 
 `handleTimeout` is a loss-recognition step, not a recovery step. The market closes its pending record, asks the insurance fund for the whole claim, and deducts what the fund could not cover from pool liquidity. The market admin signs.
@@ -191,7 +285,9 @@ try {
 }
 ```
 
-On chain the router's record stays settleable by its operator, so late proceeds can still reach the market. The market applies them to the pool's loss first and then to what the insurance fund advanced.
+`handleTimeout` also takes, once, a record that settled short before the market's upgrade. It puts the open amount on the account of the loan and moves no money. See [Records settled before an upgrade](/endpoints/lending/handle-timeout#records-settled-before-an-upgrade).
+
+On chain the router's record stays settleable by its operator, so late proceeds can still reach the market. The market pays them in [the same order](#settle-a-two-step-liquidation): the pool's loss first, then what the insurance fund advanced.
 
 ## Recover collateral a settlement left behind
 
@@ -239,7 +335,7 @@ console.log(stats.database.pending, stats.onChain?.pendingLiquidationDebt, route
 
 With `{ signer }`, the SDK confirms each step after it mines and waits out `TX_NOT_FOUND` at 3, 6 and 12 seconds. When the confirm still fails, it throws a `ConfirmationError` with the hash, so the transaction can be confirmed again with `{ txHash }` instead of being sent twice.
 
-The confirms of `withdrawCollateralForSale`, `reportPartialSale` and `handleTimeout` are sent once and never retried on a timeout or a 503. The API refuses those confirms once a record reads settled or written off, and its chain reconciliation can get there first. Read the record before confirming again.
+The confirms of `withdrawCollateralForSale`, `returnCollateral`, `reportPartialSale` and `handleTimeout` are sent once and never retried on a timeout or a 503. The API refuses those confirms once a record reads settled or written off, and its chain reconciliation can get there first. Read the record before confirming again.
 
 ```typescript
 import { ConfirmationError } from '@trusset/sdk'
@@ -262,6 +358,7 @@ A write-off whose confirm answers `ALREADY_SETTLED` after the transaction mined 
 |---|---|
 | `liquidations.config` | [Get Liquidation Config](/endpoints/lending/get-liquidation-config) |
 | `liquidations.liquidatable` | [Get Liquidatable Loans](/endpoints/lending/get-liquidatable-loans) |
+| `liquidations.triggerCheck` | [Check Liquidations](/endpoints/lending/trigger-check) |
 | `liquidations.pending` | [Get Pending Liquidations](/endpoints/lending/get-pending-liquidations) |
 | `liquidations.desk` | [Get Liquidation Desk](/endpoints/lending/get-liquidation-desk) |
 | `liquidations.settled`, `liquidations.settledCsv` | [List Settled Liquidations](/endpoints/lending/list-settled-liquidations) |
@@ -270,11 +367,16 @@ A write-off whose confirm answers `ALREADY_SETTLED` after the transaction mined 
 | `liquidations.atomicSale` | [Get Atomic Sale](/endpoints/lending/get-atomic-sale) |
 | `liquidations.setAtomicMode` | [Set Atomic Mode](/endpoints/lending/set-atomic-mode) |
 | `liquidations.setSaleBid` | [Set Sale Bid](/endpoints/lending/set-sale-bid) |
+| `liquidations.repaySales` | [Get Repay Sales](/endpoints/lending/get-repay-sales) |
+| `liquidations.setRepaySales` | [Set Repay Sales](/endpoints/lending/set-repay-sales) |
+| `liquidations.setRepayBid` | [Set Repay Bid](/endpoints/lending/set-repay-bid) |
 | `liquidations.liquidate` | [Liquidate Loan](/endpoints/lending/liquidate) |
 | `liquidations.sell` | [Sell Pending Liquidation](/endpoints/lending/sell-pending-liquidation) |
 | `liquidations.withdrawCollateralForSale` | [Withdraw Collateral for Sale](/endpoints/lending/withdraw-collateral-for-sale) |
 | `liquidations.reportPartialSale` | [Report Partial Sale](/endpoints/lending/report-partial-sale) |
 | `liquidations.settle` | [Settle Liquidation](/endpoints/lending/settle-liquidation) |
+| `liquidations.batchSettle` | [Batch Settle Liquidations](/endpoints/lending/batch-settle-liquidations) |
+| `liquidations.returnCollateral` | [Return Collateral to Borrower](/endpoints/lending/return-collateral) |
 | `liquidations.close` | [Close Liquidation](/endpoints/lending/close-liquidation) |
 | `liquidations.handleTimeout` | [Handle Liquidation Timeout](/endpoints/lending/handle-timeout) |
 | `liquidations.reopen` | [Reopen Liquidation](/endpoints/lending/reopen-liquidation) |

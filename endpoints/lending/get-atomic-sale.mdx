@@ -10,11 +10,19 @@ The sale recipient is the wallet the lender of record fixed when it took the rol
 
 ## When the atomic sale is offered
 
-The market's liquidation router decides. The current router sells atomically only on a live market price (`MARKET`). Atomic routers deployed before that rule sell on any price source, until they are upgraded. `saleBasis` reports what the market's router does, and `available` is `true` only when it sells on this market.
+The market's liquidation router decides. An upgraded router sells at every price source. An older router may sell atomically only on a live market price (`MARKET`), until its administrator upgrades it. `saleBasis` reports what the market's router does, and `available` is `true` only when it sells on this market.
 
 The realization mode the lender of record declared does not limit the atomic sale. `saleBasis.realizationMode` only reports it. Whether a sale at the standing bid fits that declaration is for the lender of record to decide.
 
 Where the router does not sell, [Set Atomic Mode](/endpoints/lending/set-atomic-mode) refuses to switch atomic mode on, [Set Sale Bid](/endpoints/lending/set-sale-bid) refuses a bid above `0` or a non-zero allowance, and [Sell Pending Liquidation](/endpoints/lending/sell-pending-liquidation) refuses to sell, all with `409 ATOMIC_SALE_UNAVAILABLE` and `details.reasonCode` `ROUTER_MARKET_PRICE_ONLY`. On such a market atomic mode has no effect, `effective` reads `false` and liquidations run two-step. Switching back to two-step and withdrawing a bid are never refused on this ground.
+
+## One bid per collateral token
+
+The sale recipient posts one bid for each collateral token of a credit desk. `tokens` shows them all. In atomic mode, loans against a token without a usable bid cannot be liquidated. `warnings` names such a token with `TOKEN_BID_MISSING`.
+
+An older router takes one bid, for the first collateral token only. It answers `bidsPerToken: false`. Ask it for a further token and the answer is `ROUTER_UPGRADE_REQUIRED` with `available: false`, and loans against that token are liquidated in two steps until the router administrator upgrades the router.
+
+The sale recipient pays for liquidations and for [repayments with collateral](/endpoints/lending/repay-with-collateral) from one wallet and one allowance. `funding` shows how much of the allowance the repay bids may use.
 
 <Note>
   The sale recipient can also be the market's lender of record, collateral agent, liquidation operator or controller. An atomic sale then sells the seized collateral to the lender's own side, and `saleRecipientLenderSide` names those roles. Name another sale recipient if you do not want that.
@@ -25,6 +33,10 @@ Where the router does not sell, [Set Atomic Mode](/endpoints/lending/set-atomic-
 <ParamField path="marketId" type="string" required>The market's record ID, as `id` on [List Markets](/endpoints/lending/list-markets), not its contract address. See [Market IDs](/endpoints/lending/list-markets#market-ids).</ParamField>
 
 ## Query Parameters
+
+<ParamField query="tokenAddress" type="string">
+  The collateral token whose bid to read into `bid`, `buyerAvailable`, `reasonCode` and `reason`. Defaults to the market's first token.
+</ParamField>
 
 <ParamField query="signerAddress" type="string">
   A wallet whose router roles to report in `signer`. Anything that is not a `0x` address is ignored.
@@ -37,6 +49,7 @@ Where the router does not sell, [Set Atomic Mode](/endpoints/lending/set-atomic-
     <ResponseField name="marketId" type="string">The market's record ID.</ResponseField>
     <ResponseField name="marketAddress" type="string">The market, lowercased.</ResponseField>
     <ResponseField name="routerAddress" type="string">Its liquidation router, lowercased.</ResponseField>
+    <ResponseField name="collateralTokenAddress" type="string">The token this answer is about, with `collateralTokenSymbol` and `collateralDecimals` beside it.</ResponseField>
     <ResponseField name="supported" type="object">`{ router, market }`: `true` for each, since both carry the atomic sale. `null` when it could not be read.</ResponseField>
     <ResponseField name="available" type="boolean">`true` when `saleBasis.available` is `true`.</ResponseField>
     <ResponseField name="saleBasis" type="object">
@@ -53,9 +66,9 @@ Where the router does not sell, [Set Atomic Mode](/endpoints/lending/set-atomic-
     <ResponseField name="modeName" type="string">`TWO_STEP` or `ATOMIC`, or `null`.</ResponseField>
     <ResponseField name="effective" type="boolean">`true` when the router runs atomic mode, Dutch auctions are off and the router does not refuse the sale on this market: liquidations then sell to the sale recipient.</ResponseField>
     <ResponseField name="routerEnforcesSaleBasis" type="boolean | null">`true`: the router sells to the bid only for a `MARKET`-priced market and refuses the sale anywhere else on chain. `false`: it sells on any price source. `null` when it could not be read.</ResponseField>
-    <ResponseField name="dutchAuctionEnabled" type="boolean">Whether the market opens Dutch auctions, which take precedence over the atomic sale.</ResponseField>
+    <ResponseField name="dutchAuctionEnabled" type="boolean">Whether liquidations of this token open Dutch auctions, which take precedence over the atomic sale.</ResponseField>
     <ResponseField name="saleRecipient" type="string">The router's fixed sale recipient, lowercased, or `null`.</ResponseField>
-    <ResponseField name="bid" type="object">The sale recipient's standing bid: `priceFactorBps`, `priceFactorE18`, `validUntil` (unix seconds), `validUntilIso`, `set`, `live` and `expired`. `null` when the router has no sale recipient or the bid could not be read.</ResponseField>
+    <ResponseField name="bid" type="object">The sale recipient's standing bid for this token: `priceFactorBps`, `priceFactorE18`, `validUntil` (unix seconds), `validUntilIso`, `set`, `live` and `expired`. `null` when the router has no sale recipient or the bid could not be read.</ResponseField>
     <ResponseField name="floor" type="object">`{ priceFactorBps, priceFactorE18 }`: the lowest bid the router sells at. It is the market's `auctionMinPremium`, held between 95 and 100 percent of the price.</ResponseField>
     <ResponseField name="limits" type="object">`{ minSaleFactorBps, maxSaleFactorBps }`: `9500` and `20000`, the range a bid may take.</ResponseField>
     <ResponseField name="settlementAsset" type="object">`{ address, symbol, decimals }` of the asset the sale is paid in.</ResponseField>
@@ -66,13 +79,49 @@ Where the router does not sell, [Set Atomic Mode](/endpoints/lending/set-atomic-
     <ResponseField name="code" type="string">`ATOMIC_BUYER_UNAVAILABLE` when `effective` is `true`, `buyerAvailable` is `false` and `saleBasis.available` is not `null`, otherwise `null`.</ResponseField>
     <ResponseField name="reasonCode" type="string">Where `saleBasis.available` is not `true`, the `saleBasis` code. Otherwise why the sale recipient cannot buy: `NO_BID`, `BID_EXPIRED`, `BID_BELOW_FLOOR`, `PRICE_STALE`, `ALLOWANCE_SHORT`, `BALANCE_SHORT` or `DELIVERY_REFUSED`. `null` otherwise. The loan-level codes `SELF_PURCHASE` and `RATE_LIMITED` come only from [Liquidate Loan](/endpoints/lending/liquidate#atomic-sale) and [Sell Pending Liquidation](/endpoints/lending/sell-pending-liquidation).</ResponseField>
     <ResponseField name="reason" type="string">The same in words, with the remedy. Also says why the answer is unknown.</ResponseField>
-    <ResponseField name="upgrade" type="object">`{ routerRequired, marketRequired }`, both `false`.</ResponseField>
+    <ResponseField name="bidsPerToken" type="boolean">`true` when the router takes one bid per collateral token, `false` on an older router with a single bid. `null` when it could not be read.</ResponseField>
+    <ResponseField name="tokens" type="array">
+      One entry per collateral token of the market. Absent when the tokens could not be read, and `readFailed` is then `true`.
+      <Expandable>
+        <ResponseField name="collateralTokenAddress" type="string">The token, with `collateralTokenSymbol` and `collateralDecimals`.</ResponseField>
+        <ResponseField name="open" type="boolean">Whether the token is open for loans. `opensAt` is the time it opens, `null` for the first token.</ResponseField>
+        <ResponseField name="supported" type="boolean">Whether the router takes a bid for this token.</ResponseField>
+        <ResponseField name="dutchAuctionEnabled" type="boolean">Whether liquidations of this token open Dutch auctions.</ResponseField>
+        <ResponseField name="bid" type="object">The standing bid, in the shape of `bid` above. `null` when it could not be read or the router takes none.</ResponseField>
+        <ResponseField name="bidUsable" type="boolean">Whether the bid is live and at or above the floor. The allowance and the balance are not part of it.</ResponseField>
+        <ResponseField name="reasonCode" type="string">`NO_BID`, `BID_EXPIRED`, `BID_BELOW_FLOOR` or `ROUTER_UPGRADE_REQUIRED`, with `reason` in words. `null` otherwise.</ResponseField>
+      </Expandable>
+    </ResponseField>
+    <ResponseField name="repaySales" type="boolean">Whether repaying with collateral is switched on at this router. `null` when the router does not carry it or it could not be read. See [Get Repay Sales](/endpoints/lending/get-repay-sales).</ResponseField>
+    <ResponseField name="funding" type="object">
+      How liquidations and repay bids share the allowance. `null` while repaying with collateral is off. Each amount is `{ amount, raw }`.
+      <Expandable>
+        <ResponseField name="repaySales" type="boolean">Always `true`.</ResponseField>
+        <ResponseField name="repayBudgets" type="object">What the live repay bids may still spend together.</ResponseField>
+        <ResponseField name="requiredAllowance" type="object">The allowance the repay bids need. What liquidations need comes on top.</ResponseField>
+        <ResponseField name="leftForLiquidations" type="object">The part of the allowance above `repayBudgets`.</ResponseField>
+      </Expandable>
+    </ResponseField>
+    <ResponseField name="fundingWarnings" type="array">The warnings about the shared wallet, also part of `warnings`.</ResponseField>
+    <ResponseField name="warnings" type="array">`{ code, message }` entries. See [Warnings](#warnings).</ResponseField>
+    <ResponseField name="upgrade" type="object">`{ routerRequired, marketRequired }`. `routerRequired` is `true` when the router takes no bid for the token asked for, and `router` then carries its [upgrade status](/endpoints/lending/get-upgrade-status).</ResponseField>
     <ResponseField name="signer" type="object">With `signerAddress`: `{ address, routerAdmin, routerOperator, saleRecipient }`, whether that wallet holds the router's admin or operator role and is the sale recipient. `null` otherwise.</ResponseField>
     <ResponseField name="readFailed" type="boolean">`true` when a section could not be read. `unverifiedSections` names it.</ResponseField>
     <ResponseField name="unverifiedSections" type="string[]">The sections that could not be read, or `null`.</ResponseField>
     <ResponseField name="saleRecipientLenderSide" type="object">Present when the sale recipient also holds a lender-side role, unless `saleBasis.available` is `false`. `roles` (`lender of record`, `collateral agent`, `liquidation operator`, `controller`) and `message`.</ResponseField>
   </Expandable>
 </ResponseField>
+
+## Warnings
+
+| `code` | When |
+|---|---|
+| `TOKEN_BID_MISSING` | In atomic mode, a collateral token has no usable bid, so loans against it cannot be liquidated. Carries `reasonCode`, the token and `opensAt` |
+| `TOKEN_BID_UNVERIFIED` | In atomic mode, the bid for a token could not be read |
+| `COLLATERAL_TOKENS_UNREAD` | The collateral tokens could not all be read, so a token without a bid may be missing |
+| `ALLOWANCE_SHARED_WITH_REPAY_BIDS` | The repay bids may use up the whole allowance, which leaves nothing for liquidations |
+| `BALANCE_SHARED_WITH_REPAY_BIDS` | The sale recipient holds less than its repay bids may spend |
+| `REPAY_BUDGETS_UNREAD` | The repay bids could not be read, so `funding` is `null` |
 
 <RequestExample>
 ```bash cURL
@@ -96,22 +145,22 @@ if (data.effective && data.buyerAvailable === false) {
 {
   "success": true,
   "data": {
-    "marketId": "cmuvtwr29002ds2mft47ye2yl",
-    "marketAddress": "0x5b1f0c8e2a7d93e46b1c8f2a9d04e7a3c6b15f21",
+    "marketId": "cmssh7p1k0001cghxq2m4v8rz",
+    "marketAddress": "0x70a0e25c7b768b87e658348b3b577678a173e038",
     "routerAddress": "0x067a3feea46649adad8e31c33b3a4d8774b8d8cf",
     "supported": { "router": true, "market": true },
     "available": true,
     "mode": 1,
     "modeName": "ATOMIC",
     "effective": true,
-    "routerEnforcesSaleBasis": true,
+    "routerEnforcesSaleBasis": false,
     "dutchAuctionEnabled": false,
     "saleRecipient": "0x5a72e0b41d3f8c62079ae4b1d38f0c95261ba473",
     "bid": {
       "priceFactorBps": 9800,
       "priceFactorE18": "980000000000000000",
-      "validUntil": 1792195200,
-      "validUntilIso": "2026-10-17T00:00:00.000Z",
+      "validUntil": 1798761600,
+      "validUntilIso": "2027-01-01T00:00:00.000Z",
       "set": true,
       "live": true,
       "expired": false
@@ -119,37 +168,103 @@ if (data.effective && data.buyerAvailable === false) {
     "floor": { "priceFactorBps": 9800, "priceFactorE18": "980000000000000000" },
     "limits": { "minSaleFactorBps": 9500, "maxSaleFactorBps": 20000 },
     "settlementAsset": {
-      "address": "0x98ad0ca091552e23c564b41c74282e5343d03e8a",
-      "symbol": "USDC",
+      "address": "0xb2144117a024963bf7fbcaad980602c4857fd91a",
+      "symbol": "EURC",
       "decimals": 6
     },
-    "allowance": { "amount": "250000.0", "raw": "250000000000" },
-    "balance": { "amount": "412000.0", "raw": "412000000000" },
+    "allowance": { "amount": "650000.0", "raw": "650000000000" },
+    "balance": { "amount": "700000.0", "raw": "700000000000" },
     "expectedPayment": null,
     "buyerAvailable": true,
     "code": null,
     "reasonCode": null,
     "reason": null,
+    "bidsPerToken": true,
+    "tokens": [
+      {
+        "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+        "collateralTokenSymbol": "ACME",
+        "collateralDecimals": 18,
+        "open": true,
+        "opensAt": null,
+        "supported": true,
+        "dutchAuctionEnabled": false,
+        "bid": {
+          "priceFactorBps": 9800,
+          "priceFactorE18": "980000000000000000",
+          "validUntil": 1798761600,
+          "validUntilIso": "2027-01-01T00:00:00.000Z",
+          "set": true,
+          "live": true,
+          "expired": false
+        },
+        "bidUsable": true,
+        "reasonCode": null,
+        "reason": null
+      },
+      {
+        "collateralTokenAddress": "0x4edb883598e5dbd5b78810b0d084e4311e33e596",
+        "collateralTokenSymbol": "NORD32",
+        "collateralDecimals": 18,
+        "open": true,
+        "opensAt": "2026-10-19T09:14:24.000Z",
+        "supported": true,
+        "dutchAuctionEnabled": false,
+        "bid": {
+          "priceFactorBps": 0,
+          "priceFactorE18": "0",
+          "validUntil": 0,
+          "validUntilIso": null,
+          "set": false,
+          "live": false,
+          "expired": false
+        },
+        "bidUsable": false,
+        "reasonCode": "NO_BID",
+        "reason": "The sale recipient 0x5a72e0b41d3f8c62079ae4b1d38f0c95261ba473 has no standing bid for NORD32 on the liquidation router, so an atomic sale has no buyer. It posts one with setSaleBidFor after approving the router for the settlement asset."
+      }
+    ],
+    "repaySales": true,
+    "funding": {
+      "repaySales": true,
+      "repayBudgets": { "amount": "250000.0", "raw": "250000000000" },
+      "requiredAllowance": { "amount": "250000.0", "raw": "250000000000" },
+      "leftForLiquidations": { "amount": "400000.0", "raw": "400000000000" }
+    },
+    "fundingWarnings": [],
     "upgrade": { "routerRequired": false, "marketRequired": false },
     "signer": null,
     "readFailed": false,
     "unverifiedSections": null,
+    "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+    "collateralTokenSymbol": "ACME",
+    "collateralDecimals": 18,
+    "warnings": [
+      {
+        "code": "TOKEN_BID_MISSING",
+        "reasonCode": "NO_BID",
+        "collateralTokenAddress": "0x4edb883598e5dbd5b78810b0d084e4311e33e596",
+        "collateralTokenSymbol": "NORD32",
+        "opensAt": "2026-10-19T09:14:24.000Z",
+        "message": "NORD32 has no bid. While atomic mode is on, loans against NORD32 cannot be liquidated."
+      }
+    ],
     "saleBasis": {
       "available": true,
-      "priceSource": "MARKET",
-      "realizationMode": "EXCHANGE_SALE",
+      "priceSource": "NAV",
+      "realizationMode": "ISSUER_REDEMPTION",
       "reasonCode": null,
       "reason": null
     }
   }
 }
 ```
-```json Response - Not Offered On A NAV Market
+```json Response - Older Router On A NAV Market
 {
   "success": true,
   "data": {
-    "marketId": "cmssh7p1k0001cghxq2m4v8rz",
-    "marketAddress": "0x70a0e25c7b768b87e658348b3b577678a173e038",
+    "marketId": "cmuvtwr29002ds2mft47ye2yl",
+    "marketAddress": "0x5b1f0c8e2a7d93e46b1c8f2a9d04e7a3c6b15f21",
     "routerAddress": "0x9d4e2a1c7b3f06e58a1d4c7b2e9f03a6d5c8b1e4",
     "supported": { "router": true, "market": true },
     "available": false,
@@ -171,8 +286,8 @@ if (data.effective && data.buyerAvailable === false) {
     "floor": { "priceFactorBps": 9800, "priceFactorE18": "980000000000000000" },
     "limits": { "minSaleFactorBps": 9500, "maxSaleFactorBps": 20000 },
     "settlementAsset": {
-      "address": "0x98ad0ca091552e23c564b41c74282e5343d03e8a",
-      "symbol": "USDC",
+      "address": "0xb2144117a024963bf7fbcaad980602c4857fd91a",
+      "symbol": "EURC",
       "decimals": 6
     },
     "allowance": { "amount": "0.0", "raw": "0" },
@@ -182,10 +297,41 @@ if (data.effective && data.buyerAvailable === false) {
     "code": null,
     "reasonCode": "ROUTER_MARKET_PRICE_ONLY",
     "reason": "The router of this market sells atomically only on a live market price. This market is priced by NAV, so liquidations stay two-step.",
+    "bidsPerToken": false,
+    "tokens": [
+      {
+        "collateralTokenAddress": "0x4edb883598e5dbd5b78810b0d084e4311e33e596",
+        "collateralTokenSymbol": "NORD32",
+        "collateralDecimals": 18,
+        "open": true,
+        "opensAt": null,
+        "supported": true,
+        "dutchAuctionEnabled": false,
+        "bid": {
+          "priceFactorBps": 0,
+          "priceFactorE18": "0",
+          "validUntil": 0,
+          "validUntilIso": null,
+          "set": false,
+          "live": false,
+          "expired": false
+        },
+        "bidUsable": false,
+        "reasonCode": "NO_BID",
+        "reason": "The sale recipient 0x9c3e5a7f1b2d4068e0c2a4f6b8d9e1c3a5f70b11 has no standing bid for NORD32 on the liquidation router, so an atomic sale has no buyer. It posts one with setSaleBid after approving the router for the settlement asset."
+      }
+    ],
+    "repaySales": null,
+    "funding": null,
+    "fundingWarnings": [],
     "upgrade": { "routerRequired": false, "marketRequired": false },
     "signer": null,
     "readFailed": false,
     "unverifiedSections": null,
+    "collateralTokenAddress": "0x4edb883598e5dbd5b78810b0d084e4311e33e596",
+    "collateralTokenSymbol": "NORD32",
+    "collateralDecimals": 18,
+    "warnings": [],
     "saleBasis": {
       "available": false,
       "priceSource": "NAV",
@@ -204,6 +350,9 @@ if (data.effective && data.buyerAvailable === false) {
 |---|---|---|
 | `NO_MARKET_ADDRESS` | `400` | The market has no on-chain address recorded |
 | `MISSING_MARKET_ID` | `400` | `marketId` is longer than 100 characters |
+| `VALIDATION_ERROR` | `400` | `tokenAddress` is not a valid address |
+| `COLLATERAL_NOT_LISTED` | `404` | `tokenAddress` is not a collateral token of this market |
 | `MARKET_NOT_FOUND` | `404` | No market with this ID on your instance. See [Market IDs](/endpoints/lending/list-markets#market-ids) |
+| `MARKET_STATE_UNAVAILABLE` | `503` | `tokenAddress` was sent and the collateral tokens of the market could not be read. Retry shortly |
 
-A fact that cannot be read never fails the request. It comes back as `null` with `readFailed: true`, which is not a verdict either way.
+Without `tokenAddress`, a fact that cannot be read never fails the request. It comes back as `null` with `readFailed: true`, which is not a verdict either way. When the collateral tokens themselves could not be read, `tokens`, `repaySales`, `funding` and `fundingWarnings` are absent.

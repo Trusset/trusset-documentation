@@ -1,13 +1,13 @@
 ---
 title: 'Deploy Market'
 api: 'POST /lending-external-securities-v2/api/markets/deploy'
-description: 'Deploy a lending market for an imported security token'
+description: 'Deploy a credit desk for an imported security token'
 ---
 
 Deploys a complete market in one factory transaction: the lending module, its price oracle, interest rate model, insurance fund, collateral adapter, and a liquidation router dedicated to this market. The same transaction attests the market's asset data. The hash of a canonical bundle built from the token's profile travels inside the deployment, signed for by the deploying wallet.
 
 <Note>
-  On Free, an instance can create 1 market, counting lending markets, seller financing markets and order book markets that are not closed. Past that the call answers `403 PLAN_LIMIT_REACHED`. From Pro there is no limit. See [Plans and Limits](/endpoints/plans-and-limits).
+  On Free, an instance can create 1 market, counting credit desks, seller financing markets and order book markets that are not closed. Past that the call answers `403 PLAN_LIMIT_REACHED`. From Pro there is no limit. See [Plans and Limits](/endpoints/plans-and-limits).
 </Note>
 
 The market is deployed **seeking a lender of record**. It names no admin, no issuer and no collateral agent. The deployment nominates `candidates`, or sets `openToAnyCurator` to offer the market beyond them. The market stays inert until an institution takes the role through [Accept Lender Role](/endpoints/operators/accept-lender-role). See [Lender of record](/endpoints/lending/introduction#lender-of-record).
@@ -17,6 +17,8 @@ Sign with the wallet named in `signer`, this instance's registered wallet. The f
 The deployment sets the opening rate offering and term offering. After adoption, the issuer the lender of record names can change both. A new rate mode reaches open variable-rate loans from their next accrual, while a stamped fixed rate stays with the loan it was stamped on. A new term offering reaches new loans only. See [Set Rate Mode](/endpoints/lending/set-rate-mode) and [Set Term Config](/endpoints/lending/set-term-config), and read the ranges and the factory's own limits first with [Get Deployment Options](/endpoints/lending/get-deployment-options).
 
 A collateral token can back several markets as long as they differ in collateral mode or in settlement token (stablecoin). A second market for the same token, mode and settlement asset returns `409 MARKET_EXISTS`.
+
+One desk can also accept several collateral tokens. Name the others in `furtherCollateral`. See [Further collateral tokens](#further-collateral-tokens).
 
 <Warning>
   A freshly deployed market cannot take loans or liquidity. Two things are outstanding. A candidate must take the lender-of-record role, and the collateral token's agent or identity registry operator must authorize the market's adapter and router on the token. That party is typically neither Trusset nor the deployer. Call [Get Setup Steps](/endpoints/lending/get-setup-steps) after deployment for the outstanding items and their calldata.
@@ -33,7 +35,7 @@ A collateral token can back several markets as long as they differ in collateral
 </ParamField>
 
 <ParamField body="initialPrice" type="string">
-  Opening collateral price as a decimal string, for example `"104.82"`. Must be greater than zero, with at most 18 decimal places. It is denominated in the borrow asset and parsed at its decimals. A market settling in USDC therefore accepts at most 6 decimal places here.
+  Opening collateral price as a decimal string, for example `"104.82"`. Must be greater than zero, with at most 18 decimal places. It is denominated in the borrow asset and parsed at its decimals. A market settling in EURC therefore accepts at most 6 decimal places here.
 
   Required for the `NAV`, `MARKET` and `FIXED` price sources. An `ORACLE` market takes its first price from the feed and ignores this field. On a `FIXED` market it is the price of one whole collateral token for the life of the market. See [Fixed price](#fixed-price).
 </ParamField>
@@ -77,7 +79,9 @@ A collateral token can back several markets as long as they differ in collateral
 </ParamField>
 
 <ParamField body="borrowAssetAddress" type="string">
-  Settlement token (stablecoin) for the market. Any ERC-20 with 6 to 18 decimals, validated on-chain. Omit to use the network's USDC. Cannot be changed after deployment. See [List Borrow Assets](/endpoints/lending/list-borrow-assets).
+  Settlement token (stablecoin) for the market. Any ERC-20 with 6 to 18 decimals, validated on-chain. Cannot be changed after deployment.
+
+  Omit it to use the network's default euro stablecoin, marked `isDefault` on [List Borrow Assets](/endpoints/lending/list-borrow-assets). To lend in another currency, send its token, such as USDC. A network without a default refuses the request with `BORROW_ASSET_REQUIRED`. On the confirm call the field is optional. Without it the settlement token is read from the deployed market.
 </ParamField>
 
 <ParamField body="identityRegistry" type="string">
@@ -116,6 +120,22 @@ A collateral token can back several markets as long as they differ in collateral
   Decimals to assume if the collateral token's `decimals()` cannot be read on-chain. Integer between 0 and 36.
 </ParamField>
 
+<ParamField body="furtherCollateral" type="array">
+  Up to 5 further collateral tokens the desk accepts from its creation, each with its own price and risk terms. At most 4 when any token of the desk, the first included, is sent with `payouts`. See [Further collateral tokens](#further-collateral-tokens).
+  <Expandable title="Entry">
+    <ParamField body="tokenAddress" type="string" required>The token. Imported into this instance with a published profile, like the first.</ParamField>
+    <ParamField body="initialPrice" type="string">Opening price of one whole token in the settlement asset. Required for `NAV`, `MARKET` and `FIXED`, under the rules of `initialPrice` above.</ParamField>
+    <ParamField body="oracleAddress" type="string">The external feed of this token. Required for `ORACLE`, refused otherwise.</ParamField>
+    <ParamField body="collateralFactor" type="integer" required>Maximum loan to value for new borrowing, in basis points. 0 to 9000.</ParamField>
+    <ParamField body="liquidationThreshold" type="integer" required>Loan to value at which a loan becomes liquidatable, in basis points. At most 9500, and greater than `collateralFactor`.</ParamField>
+    <ParamField body="liquidationPenalty" type="integer" required>Penalty on liquidated debt, in basis points. 0 to 5000.</ParamField>
+    <ParamField body="maxTotalCollateral" type="string" default="0">Cap on the pledged amount across the desk, in token units. `"0"` means uncapped.</ParamField>
+    <ParamField body="maxUserCollateral" type="string" default="0">Cap on the pledged amount per borrower, in token units. `"0"` means uncapped.</ParamField>
+    <ParamField body="payouts" type="string | object">`CUSTODY` only. The payout hook of this token's adapter, under the rules of `payouts` above.</ParamField>
+    <ParamField body="acknowledgeFixedPriceMismatch" type="boolean">`FIXED` only. The acknowledgement for this token's price.</ParamField>
+  </Expandable>
+</ParamField>
+
 <ParamField body="documents" type="array">
   Optional documents the market carries from creation, at most 20. See [Documents](#documents). A deployment without documents attests exactly the bundle it attested before.
 </ParamField>
@@ -138,7 +158,7 @@ A `FIXED` market prices its collateral at `initialPrice`, per whole collateral t
 
 The deployment checks the price before building anything:
 
-- The token's instrument record must name its currency, and the settlement token's currency must be known to Trusset, or the request is refused with `422 FIXED_PRICE_CURRENCY_UNKNOWN`. `details.missing` is `TOKEN` or `SETTLEMENT`. A fixed price converts nothing, so both currencies must be the same, or the request is refused with `422 FIXED_PRICE_CURRENCY_MISMATCH`.
+- The token's instrument record must name its currency, and the settlement token's currency must be known to Trusset, or the request is refused with `422 FIXED_PRICE_CURRENCY_UNKNOWN`. `details.missing` is `TOKEN` or `SETTLEMENT`. A fixed price converts nothing, so both currencies must be the same, or the request is refused with `422 FIXED_PRICE_CURRENCY_MISMATCH`. On the default settlement token, only a token denominated in euro passes.
 - `initialPrice` is compared with the instrument's nominal per unit times its redemption percent over 100, assuming one whole token is one unit of the instrument. A price that differs is refused with `409 FIXED_PRICE_NOMINAL_MISMATCH`, and `details` carries `initialPrice`, `expectedPrice`, `nominal`, `redemptionPct` and `currency`. Send `acknowledgeFixedPriceMismatch: true` to deploy it anyway. A record without a nominal is not compared, and `warnings` says so.
 
 The bundle the deployment attests commits to the exact fixed price, so the lender of record acknowledges the value itself when it takes the role. [Preview Asset Data](/endpoints/lending/preview-asset-data) runs the same checks with `priceSource=FIXED`.
@@ -213,6 +233,38 @@ In `CUSTODY` mode the borrower's tokens are held by the market's custody adapter
 
 `asset` cannot be the collateral token, and `claimFunction` cannot be one that moves or approves tokens. A network whose lending factory does not yet carry `deployMarketWithPayouts` answers `503 FACTORY_UPGRADE_REQUIRED`; the issuer app offers payouts only where it does.
 
+## Further collateral tokens
+
+`furtherCollateral` creates the desk with several collateral tokens in one transaction. Each token gets its own price oracle, its own adapter and its own risk terms. Collateral mode, price source, settlement token, rates and loan terms are those of the desk. The first token starts with the default terms of a new market.
+
+```json
+{
+  "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+  "initialPrice": "104.82",
+  "mode": "FREEZE",
+  "priceSource": "NAV",
+  "furtherCollateral": [
+    {
+      "tokenAddress": "0x4edb883598e5dbd5b78810b0d084e4311e33e596",
+      "initialPrice": "98.40",
+      "collateralFactor": 7000,
+      "liquidationThreshold": 8000,
+      "liquidationPenalty": 500,
+      "maxTotalCollateral": "10000"
+    }
+  ]
+}
+```
+
+- **No notice period.** Tokens named here open with the desk, because the lender of record sees all of them before it takes the role. A token added later with [Add Collateral Token](/endpoints/lending/add-collateral-token) opens after seven days.
+- **One standard.** Either every token of the desk names an identity registry, or none does. A token that differs from the first is refused with `COLLATERAL_NOT_ACCEPTED`.
+- **One authority over prices.** The lender of record names one oracle owner and one price signer when it takes the desk, and they apply to every token.
+- **One bundle.** The asset data the deployment attests describes every token, so each needs a published profile.
+- **Maturity on a `CUSTODY` desk.** Without a `terminalDueDate` the desk is given the earliest date the instruments of its tokens allow. A `terminalDueDate` later than that is refused.
+- **Setup per token.** Every token's agent or register operator admits that token's adapter and the desk's router. The confirmed response lists the open steps under `collateralSetup`.
+
+A desk takes up to 31 further tokens in all. The API checks the whole deployment against the network before it hands out the calldata. A network whose lending factory creates desks with one token only answers `503 FACTORY_UPGRADE_REQUIRED`. `multiCollateral.supported` on [Get Deployment Options](/endpoints/lending/get-deployment-options) says so before you build.
+
 ## Fee shares
 
 Every market pays its operator a fixed 8 percent and its distributors a fixed 5 percent of repaid interest, both taken after the 20 percent Trusset infrastructure fee. The factory holds both as constants and no party can change them. A deployment therefore carries no share offer, and a request that sends `operatorShareBps` is refused with `OPERATOR_SHARE_FIXED`.
@@ -262,7 +314,8 @@ Without `txHash`, the response is the unsigned factory transaction.
   <Expandable>
     <ResponseField name="action" type="string">`SIGN_TRANSACTION`.</ResponseField>
     <ResponseField name="transaction" type="object">Unsigned transaction, `{ to, data, value, chainId }`, addressed to the lending factory.</ResponseField>
-    <ResponseField name="functionName" type="string">`deployMarket`, or `deployMarketWithPayouts` when `payouts` was sent.</ResponseField>
+    <ResponseField name="functionName" type="string">`deployMarket`, `deployMarketWithPayouts` when `payouts` was sent, or `deployMarketWithCollateral` when `furtherCollateral` was.</ResponseField>
+    <ResponseField name="furtherCollateral" type="array">Present when further tokens were sent, one object per token: `{ tokenAddress, symbol, decimals, initialPrice, collateralFactor, liquidationThreshold, liquidationPenalty, maxTotalCollateral, maxUserCollateral }`, plus `externalOracle`, `fixedPrice` or `payouts` where they apply. Risk terms in basis points, caps in token units.</ResponseField>
     <ResponseField name="payouts" type="object">Present when `payouts` was sent: the hook the adapter is deployed with, `{ asset, assetSymbol, assetDecimals, source, claimFunction, passesSelf, detectedAs, passThrough, fixedAtDeployment }`. `source` and `claimFunction` are null for pushed payouts, `detectedAs` (`CREDX` or `ERC2222`) is present only for `DETECT`, and `passThrough` says in words how payouts reach the borrower.</ResponseField>
     <ResponseField name="collateralTokenAddress" type="string">Collateral token, lowercased.</ResponseField>
     <ResponseField name="mode" type="string">`FREEZE` or `CUSTODY`.</ResponseField>
@@ -270,7 +323,7 @@ Without `txHash`, the response is the unsigned factory transaction.
     <ResponseField name="providerRegistry" type="string | null">The register proposed for liquidity providers, or `null`.</ResponseField>
     <ResponseField name="priceSource" type="string">`NAV`, `MARKET`, `ORACLE` or `FIXED`.</ResponseField>
     <ResponseField name="fixedPrice" type="object">`FIXED` only. `{ priceWei, price, settlementSymbol, settlementCurrency, tokenCurrency, perWholeToken, neverStale, markDownOnly, oracleOwnerCanUpgrade, check }`. `check` carries `nominal`, `redemptionPct`, `expectedPrice`, `matchesNominal` and `acknowledgedMismatch`.</ResponseField>
-    <ResponseField name="warnings" type="array">Plain-language statements to show before the deployment is signed. On a `FIXED` market, what a fixed price means and any acknowledged or unchecked nominal. On a `CUSTODY` market deployed without `payouts`, that any coupon, dividend, redemption or other payout the token makes while a loan runs goes to the custody adapter, that nothing on the market passes it on to the borrower, and that it cannot be recovered later. On a `CUSTODY` market whose instrument maturity could not be checked, that it was not.</ResponseField>
+    <ResponseField name="warnings" type="array">Plain-language statements to show before the deployment is signed. On a `FIXED` market, what a fixed price means and any acknowledged or unchecked nominal. On a `CUSTODY` market deployed without `payouts`, that any coupon, dividend, redemption or other payout the token makes while a loan runs goes to the custody adapter, that nothing on the market passes it on to the borrower, and that it cannot be recovered later. On a `CUSTODY` market whose instrument maturity could not be checked, that it was not. A statement about a further token starts with its symbol.</ResponseField>
     <ResponseField name="attestedIdentifiedMembers" type="boolean">`true` when the request carried `attestIdentifiedMembers: true`. Absent otherwise.</ResponseField>
     <ResponseField name="externalOracle" type="object">The probed feed, `{ feedAddress, decimals, answer, updatedAt, shape }`. `shape` is `latestRoundData` or `legacy`. Present only for an `ORACLE` market.</ResponseField>
     <ResponseField name="borrowAsset" type="object">`{ address, symbol, decimals }` for the settlement asset the market will use.</ResponseField>
@@ -281,7 +334,7 @@ Without `txHash`, the response is the unsigned factory transaction.
         <ResponseField name="contentHash" type="string">keccak256 of `canonicalJson`. This is the hash the deployment writes to the factory.</ResponseField>
         <ResponseField name="schemaVersion" type="string">Bundle schema version: `1.1.0`, or `1.2.0` with documents.</ResponseField>
         <ResponseField name="canonicalJson" type="string">The exact bytes hashed: the bundle as RFC 8785 canonical JSON.</ResponseField>
-        <ResponseField name="bundle" type="object">The same bundle as an object, with `schemaVersion`, `market`, `token`, `profile` and `instrument`, plus `documents` when the market carries them. Empty members are omitted.</ResponseField>
+        <ResponseField name="bundle" type="object">The same bundle as an object, with `schemaVersion`, `market`, `token`, `profile` and `instrument`, plus `documents` and `furtherCollateral` when the market carries them. Empty members are omitted.</ResponseField>
         <ResponseField name="attestor" type="string">The wallet the attestation will name, the same as `signer`.</ResponseField>
         <ResponseField name="note" type="string">What the signature attests.</ResponseField>
       </Expandable>
@@ -309,7 +362,7 @@ Without `txHash`, the response is the unsigned factory transaction.
     <ResponseField name="operatorShareBps" type="integer">The fixed operator share read from the factory, in basis points of interest left after the infrastructure fee. `800`.</ResponseField>
     <ResponseField name="feeShares" type="object">`{ operatorBps, distributorBps, fixed, ofBase }`. `fixed` is always `true` and `ofBase` is `AFTER_INFRASTRUCTURE`.</ResponseField>
     <ResponseField name="alreadyExists" type="boolean">Always `false` on this branch. A market that would collide is refused with `MARKET_EXISTS` instead.</ResponseField>
-    <ResponseField name="supersedes" type="object">Present when this instance already records a market for the same token, mode and settlement asset that the configured factory holds no deployment for. Such a market cannot be adopted or operated here, so it does not block this deployment. Carries `marketId`, `marketAddress`, `reason` (`MARKET_NOT_IN_FACTORY`), `note` and `archiveWith`. `archiveWith` reads `{ face: "app", endpoint: null, where: "Issuer app, Lending markets page, Archive" }`: archiving is done in the Trusset issuer app, which has no API key counterpart.</ResponseField>
+    <ResponseField name="supersedes" type="object">Present when this instance already records a market for the same token, mode and settlement asset that the configured factory holds no deployment for. Such a market cannot be adopted or operated here, so it does not block this deployment. Carries `marketId`, `marketAddress`, `reason` (`MARKET_NOT_IN_FACTORY`), `note` and `archiveWith`. `archiveWith` reads `{ face: "app", endpoint: null, where: "Issuer app, Credit Desk page, Archive" }`: archiving is done in the Trusset issuer app, which has no API key counterpart.</ResponseField>
     <ResponseField name="confirmWith" type="object">How to confirm: `{ endpoint, field, required, body, description }`. `body` holds the cross-check fields, with `txHash` left `null` for you to fill in.</ResponseField>
   </Expandable>
 </ResponseField>
@@ -335,6 +388,7 @@ Confirming returns `201` with the recorded market and its readiness state. The c
     <ResponseField name="configurationSteps" type="array">Outstanding steps, each with `step`, `description`, `requiredRole`, `requiredBy`.</ResponseField>
     <ResponseField name="configurationCalldata" type="object">Ready-to-sign calldata keyed by step name, each `{ to, data, description }`. A holder step on a token that keeps its own KYC whitelist is a `modifyKYCData` call and carries `tokenWhitelist: true`, see [KYC whitelist tokens](/endpoints/lending/get-configuration-status#kyc-whitelist-tokens).</ResponseField>
     <ResponseField name="holderOnboarding" type="object">Registry steps a wallet of your instance can complete itself on the token's ERC-3643 identity registry, keyed by step (`verifyAdapterAsHolder`, `verifyRouterAsHolder`), each with `available`, `onboarder`, `connectedCanSign`, `phase`, `transactions`, `signatures` and `description`. Empty when no such step is outstanding. Run them with [Configure Market](/endpoints/lending/configure-market#registering-a-holder-from-your-own-wallet).</ResponseField>
+    <ResponseField name="collateralSetup" type="array">Present when the desk was created with further tokens. One object per further token: `{ tokenAddress, symbol, oracleAddress, adapterAddress, collateralAuthStatus, configurationSteps, configurationCalldata, holderOnboarding }`, the last four as above for that token. They are `null` when the token could not be read. Run the steps with [Configure Market](/endpoints/lending/configure-market) and `tokenAddress`.</ResponseField>
     <ResponseField name="alreadyRecorded" type="boolean">`true` on a repeated confirm of a deployment this instance already recorded. Absent on the first confirm.</ResponseField>
     <ResponseField name="assetData" type="object">The attestation read from the deployment receipt: `{ contentHash, previousHash, version, attestor, bundleAvailable }`. `version` is `1` for a new market. `null` when the receipt carries no attestation.</ResponseField>
   </Expandable>
@@ -376,7 +430,7 @@ const build = await fetch(base, {
     initialPrice: '104.82',
     candidates: [candidateAddress],
     mode: 'CUSTODY',
-    borrowAssetAddress: '0x6B175474E89094C44Da98b954EedeAC495271d0F'
+    borrowAssetAddress: '0xb2144117A024963bF7FbCAAd980602C4857fD91A'
   })
 });
 const { data: calldata } = await build.json();
@@ -387,10 +441,7 @@ await tx.wait();
 const confirm = await fetch(base, {
   method: 'POST',
   headers,
-  body: JSON.stringify({
-    txHash: tx.hash,
-    collateralTokenAddress: calldata.collateralTokenAddress
-  })
+  body: JSON.stringify({ ...calldata.confirmWith.body, txHash: tx.hash })
 });
 const { data: recorded } = await confirm.json();
 ```
@@ -413,22 +464,22 @@ const { data: recorded } = await confirm.json();
     "mode": "FREEZE",
     "priceSource": "NAV",
     "borrowAsset": {
-      "address": "0x98ad0ca091552e23c564b41c74282e5343d03e8a",
-      "symbol": "USDC",
+      "address": "0xb2144117a024963bf7fbcaad980602c4857fd91a",
+      "symbol": "EURC",
       "decimals": 6
     },
     "signer": "0x1234f9a07c6b53d81e2a4f70c9b385d6014a7e52",
     "assetData": {
-      "contentHash": "0x5ec0cb1ff9fff28a94e834046e4b31f3e539afb47eafe70fc9a06983b04147c3",
+      "contentHash": "0x33ab36c7c71ebe383e74b6eb89a667b3474819801285d1f94f80a78732cf3b32",
       "schemaVersion": "1.1.0",
-      "canonicalJson": "{\"market\":{\"borrowAsset\":\"0x98ad0ca091552e23c564b41c74282e5343d03e8a\",\"chainId\":11155111,\"collateralMode\":\"FREEZE\",\"factory\":\"0xf1ad12f5698f58badd8a662acffccb067a2ddb8a\",\"family\":\"FUNGIBLE\",\"priceSource\":\"NAV\"},\"profile\":{\"isin\":\"DE000A2YN900\",\"issuerName\":\"ACME Industrial AG\"},\"schemaVersion\":\"1.1.0\",\"token\":{\"decimals\":18,\"name\":\"ACME Industrial Bond 2031\",\"symbol\":\"ACME\",\"tokenAddress\":\"0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f\"}}",
+      "canonicalJson": "{\"market\":{\"borrowAsset\":\"0xb2144117a024963bf7fbcaad980602c4857fd91a\",\"chainId\":11155111,\"collateralMode\":\"FREEZE\",\"factory\":\"0xf1ad12f5698f58badd8a662acffccb067a2ddb8a\",\"family\":\"FUNGIBLE\",\"priceSource\":\"NAV\"},\"profile\":{\"isin\":\"DE000A2YN900\",\"issuerName\":\"ACME Industrial AG\"},\"schemaVersion\":\"1.1.0\",\"token\":{\"decimals\":18,\"name\":\"ACME Industrial Bond 2031\",\"symbol\":\"ACME\",\"tokenAddress\":\"0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f\"}}",
       "bundle": {
         "schemaVersion": "1.1.0",
         "market": {
           "chainId": 11155111,
           "factory": "0xf1ad12f5698f58badd8a662acffccb067a2ddb8a",
           "family": "FUNGIBLE",
-          "borrowAsset": "0x98ad0ca091552e23c564b41c74282e5343d03e8a",
+          "borrowAsset": "0xb2144117a024963bf7fbcaad980602c4857fd91a",
           "collateralMode": "FREEZE",
           "priceSource": "NAV"
         },
@@ -477,7 +528,7 @@ const { data: recorded } = await confirm.json();
         "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
         "mode": "FREEZE",
         "priceSource": "NAV",
-        "borrowAssetAddress": "0x98ad0ca091552e23c564b41c74282e5343d03e8a"
+        "borrowAssetAddress": "0xb2144117a024963bf7fbcaad980602c4857fd91a"
       },
       "description": "Send the mined deployMarket transaction hash as txHash. Every other field is optional: the record is read from the deployment the receipt proves, and a supplied field is only cross-checked against it."
     }
@@ -489,7 +540,7 @@ const { data: recorded } = await confirm.json();
   "success": true,
   "data": {
     "market": {
-      "id": "clx_secmarket_001",
+      "id": "cmssh7p1k0001cghxq2m4v8rz",
       "marketAddress": "0x70a0e25c7b768b87e658348b3b577678a173e038",
       "oracleAddress": "0x3b25752c1459c5cf1b0bfcfdf0d56883c8047423",
       "insuranceFundAddress": "0x8f1a6b30c7d24e95f0a3b81d6c47e2905fa3b9c2",
@@ -498,8 +549,8 @@ const { data: recorded } = await confirm.json();
       "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
       "collateralMode": "FREEZE",
       "collateralDecimals": 18,
-      "borrowAssetAddress": "0x98ad0ca091552e23c564b41c74282e5343d03e8a",
-      "borrowAssetSymbol": "USDC",
+      "borrowAssetAddress": "0xb2144117a024963bf7fbcaad980602c4857fd91a",
+      "borrowAssetSymbol": "EURC",
       "borrowAssetDecimals": 6,
       "priceSource": "NAV",
       "seekingCurator": true,
@@ -543,7 +594,7 @@ const { data: recorded } = await confirm.json();
       }
     },
     "assetData": {
-      "contentHash": "0x5ec0cb1ff9fff28a94e834046e4b31f3e539afb47eafe70fc9a06983b04147c3",
+      "contentHash": "0x33ab36c7c71ebe383e74b6eb89a667b3474819801285d1f94f80a78732cf3b32",
       "previousHash": "0x0000000000000000000000000000000000000000000000000000000000000000",
       "version": 1,
       "attestor": "0x1234f9a07c6b53d81e2a4f70c9b385d6014a7e52",
@@ -620,8 +671,15 @@ const { data: recorded } = await confirm.json();
 | `PAYOUT_SOURCE_NOT_DETECTED` | `400` | `payouts` is `DETECT` and the token shows no known payout interface. Name `payouts` instead |
 | `PAYOUT_SOURCE_REQUIRED` | `400` | `payouts` names `asset` alone, but only the holder can collect this token's payouts, so they would be stuck. `details.detected` carries the `kind`, `asset`, `source` and `claimFunction` read from the token. Send `payouts` as `DETECT` |
 | `PAYOUT_SOURCE_LACKS_FUNCTION` | `400` | `claimFunction` is not in the bytecode at `source` |
+| `INVALID_CONFIG` | `400` | The risk terms of a further token break a bound. `message` starts with its symbol |
+| `COLLATERAL_ALREADY_LISTED` | `409` | `furtherCollateral` names the first token or names a token twice |
+| `COLLATERAL_LIMIT_REACHED` | `409` | Five further tokens were sent while a token of the desk carries `payouts`. `details.maxFurther` is `4` |
+| `COLLATERAL_NOT_ACCEPTED` | `400` | A further token is the settlement token. `details` carries `tokenAddress` and `reason: SETTLEMENT_TOKEN`. For the first token the code is `BORROW_ASSET_IS_COLLATERAL` |
+| `COLLATERAL_NOT_ACCEPTED` | `409` | A further token does not fit the desk. `details` carries `tokenAddress` and `reason`: `TOKEN_STANDARD`, `CUSTODY_MODE_EXCLUDED` or `DECIMALS` |
+| `TX_WOULD_REVERT` | `409` | The network refuses a deployment with further tokens, so it was not handed out |
 | `TERMINAL_DUE_AFTER_MATURITY` | `400` | `CUSTODY` only. `terminalDueDate`, grace included, is after the collateral instrument matures. `details` carries `maturityDate` and `latestTerminalDueDate` |
 | `INSTRUMENT_MATURES_BEFORE_TERM` | `409` | `CUSTODY` only. The collateral instrument matures in less than a day plus the grace period. Deploy a `FREEZE` market instead |
+| `BORROW_ASSET_REQUIRED` | `400` | `borrowAssetAddress` was left out and the network has no default euro stablecoin. Name the settlement token |
 | `INVALID_BORROW_ASSET` | `400` | `borrowAssetAddress` is not a valid address |
 | `BORROW_ASSET_NOT_CONTRACT` | `400` | No deployed bytecode at `borrowAssetAddress` |
 | `BORROW_ASSET_NOT_ERC20` | `400` | `decimals()` or `balanceOf()` could not be read on the borrow asset |
@@ -647,10 +705,10 @@ const { data: recorded } = await confirm.json();
 | `INVALID_TERM_OFFERING` | `400` | `terminalDueDate` is not a unix timestamp or ISO date, or is not in the future |
 | `DEPLOY_FAILED` | `400` | The deployment could not be prepared for a reason that carries no code of its own. `message` says why |
 | `LOAN_APPROVALS_NOT_AVAILABLE` | `409` | `approveOnlyLoans` was sent on a network that does not carry approve-only loans |
-| `MARKET_EXISTS` | `409` | This instance already runs a market for this token, mode and settlement asset that the factory holds. `error` carries `action: "USE_EXISTING_MARKET"`, `marketId` and `archiveWith`. To deploy anyway, archive the existing market in the issuer app on the Lending markets page; archiving is refused while the market still holds positions or funds |
+| `MARKET_EXISTS` | `409` | This instance already runs a market for this token, mode and settlement asset that the factory holds. `error` carries `action: "USE_EXISTING_MARKET"`, `marketId` and `archiveWith`. To deploy anyway, archive the existing market in the issuer app on the Credit Desk page; archiving is refused while the market still holds positions or funds |
 | `MARKET_UNRECORDED` | `409` | A matching market was already deployed by this instance's wallet and never recorded. `details` carries `marketAddress`, `deployer` and `txHash`. Record it by sending that `txHash` with `collateralTokenAddress` to this endpoint instead of deploying again |
 | `WALLET_NOT_CONFIGURED` | `412` | This instance has no verified wallet to sign the deployment |
-| `TOKEN_PROFILE_REQUIRED` | `422` | The token has no published profile, so there is no asset data to attest. `details.editProfile` names where to add it |
+| `TOKEN_PROFILE_REQUIRED` | `422` | A collateral token has no published profile, so there is no asset data to attest. `details.tokenAddress` names it and `details.editProfile` where to add the profile |
 | `IDENTITY_REGISTRY_REQUIRED` | `422` | `priceSource` is `MARKET`, no borrower register was named, and the deployment does not nominate its lender of record (no `candidates`, or `openToAnyCurator` on). `details` carries `field` and `priceSource` |
 | `IDENTITY_REGISTRY_INCOMPATIBLE` | `422` | `identityRegistry` or `providerRegistry` does not answer `isVerified(address)`. `details` names the field and the register |
 | `IDENTITY_REGISTRY_RETIRED` | `422` | `identityRegistry` or `providerRegistry` is an archived Trusset ID Register, which takes no new identities. `details` carries `field`, `registry` and `currentRegistry` (`null`). Name your instance ID register or a profile gate |
@@ -660,8 +718,9 @@ const { data: recorded } = await confirm.json();
 | `FIXED_PRICE_CURRENCY_UNKNOWN` | `422` | `FIXED` only. The token's instrument record names no currency, or the settlement token's currency is not known. `details.missing` is `TOKEN` or `SETTLEMENT` |
 | `FIXED_PRICE_CURRENCY_MISMATCH` | `422` | `FIXED` only. The token's currency and the settlement token's currency differ |
 | `PROVIDER_UNAVAILABLE` | `503` | The collateral token could not be read on-chain, so no transaction was prepared |
-| `FACTORY_UPGRADE_REQUIRED` | `503` | `payouts` was sent and the lending factory on this network does not yet build payout adapters |
-| `FACTORY_READ_FAILED` | `503` | The lending factory could not be read to tell whether it builds payout adapters. Retry shortly |
+| `FACTORY_UPGRADE_REQUIRED` | `503` | `payouts` or `furtherCollateral` was sent and the lending factory on this network does not support it |
+| `FACTORY_READ_FAILED` | `503` | The lending factory could not be read to tell whether it builds payout adapters or desks with several tokens. Retry shortly |
+| `MARKET_STATE_UNAVAILABLE` | `503` | A further token could not be read, or the deployment with further tokens could not be checked against the network. Nothing was built. Retry shortly |
 | `PAYOUT_DETECTION_FAILED` | `503` | The token, read for `DETECT` and for `{ asset }` alone, or the named payout contracts could not be read. Nothing was built. Retry shortly |
 | `IDENTITY_REGISTRY_UNREADABLE` | `503` | A named register could not be reached to check it. Retry shortly |
 | `STATE_UNAVAILABLE` | `503` | The verification profiles behind a register could not be read, so whether it admits anybody, or on a `MARKET` market whether it qualifies as a professional gate, is unknown. Nothing was built. Retry shortly |
@@ -684,4 +743,6 @@ Confirming with `txHash` can also return:
 | `FACTORY_READ_FAILED` | `503` | The factory could not be reached to resolve the market. Retry shortly |
 | `BORROW_ASSET_UNREADABLE` | `503` | The market's settlement asset could not be read and none was supplied |
 
-A supplied `borrowAssetAddress` is validated on the confirm call too, so the four borrow asset codes above can also appear there. Confirming can also return any [transaction verification error](/endpoints/introduction#confirm-a-transaction).
+The codes of the token, price, payout, feed and maturity checks also answer for a further token. `message` then starts with its symbol and `details.tokenAddress` names it.
+
+A supplied `borrowAssetAddress` is validated on the confirm call too, so `INVALID_BORROW_ASSET`, `BORROW_ASSET_NOT_CONTRACT`, `BORROW_ASSET_NOT_ERC20` and `BORROW_ASSET_DECIMALS_UNSUPPORTED` can also appear there. Confirming can also return any [transaction verification error](/endpoints/introduction#confirm-a-transaction).

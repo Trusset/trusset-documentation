@@ -33,7 +33,7 @@ Filter by settlement date with `from` and `to`, and add `format=csv` for the sam
 </ParamField>
 
 <ParamField query="format" type="string">
-  `csv` returns the records as a CSV file instead of JSON: one row per record, unit-labelled headers, at most the 1000 newest records in the range, with `X-Total-Count` and `X-Truncated` headers. `limit` and `offset` are ignored. Transaction columns are empty where no transaction is known. On a written-off record, Realized carries its late proceeds, and the last two columns name when and in which transaction they reached the market. The columns Recovery applied to the open loan, Surplus returned to borrower and Surplus escrowed for borrower carry `recoveryApplied`, `surplusReturned` and `surplusEscrowed`.
+  `csv` returns the records as a CSV file instead of JSON: one row per record, unit-labelled headers, at most the 1000 newest records in the range, with `X-Total-Count` and `X-Truncated` headers. `limit` and `offset` are ignored. Transaction columns are empty where no transaction is known. When a record was seized in a token other than the market's first, two columns name the collateral token of every row. On a written-off record, Realized carries its late proceeds, and the last two columns name when and in which transaction they reached the market. The columns Recovery applied to the open loan, Surplus returned to borrower and Surplus escrowed for borrower carry `recoveryApplied`, `surplusReturned` and `surplusEscrowed`. When a row has `surplusHeld`, `surplusReleased` or `surplusHeldAtSettlement`, the column Held at settlement for the other sales of the loan follows them and carries it. When a row has `heldUsedAtSeizure`, the column Paid at seizure from money held for the loan carries it.
 </ParamField>
 
 ## Response Fields
@@ -48,7 +48,7 @@ Filter by settlement date with `from` and `to`, and add `format=csv` for the sam
     <ResponseField name="settledLiquidations" type="array">
       Ordered by `settledAt`, then `createdAt`, then `id`, newest first.
       <Expandable>
-        <ResponseField name="liquidationId" type="string">Router liquidation ID, or `venue-{marketLiquidationId}` for a record an auction sold in full.</ResponseField>
+        <ResponseField name="liquidationId" type="string">Router liquidation ID, or `venue-{marketLiquidationId}` for a record an auction sold in full. `market-{marketLiquidationId}` for a seizure that found no collateral, which never reached the router.</ResponseField>
         <ResponseField name="marketLiquidationId" type="string">The market's own record ID.</ResponseField>
         <ResponseField name="marketId" type="string">Market ID.</ResponseField>
         <ResponseField name="loanId" type="string">Loan that was liquidated.</ResponseField>
@@ -56,6 +56,7 @@ Filter by settlement date with `from` and `to`, and add `format=csv` for the sam
         <ResponseField name="collateralAmount" type="string">Collateral seized at liquidation.</ResponseField>
         <ResponseField name="debtOwed" type="string">Debt the record claimed.</ResponseField>
         <ResponseField name="tokenAddress" type="string">Collateral token.</ResponseField>
+        <ResponseField name="collateralTokenAddress" type="string">The same token, with `collateralTokenSymbol` and `collateralDecimals` beside it. Collateral amounts of the row are in units of this token.</ResponseField>
         <ResponseField name="borrower" type="string">Borrower whose loan was liquidated.</ResponseField>
         <ResponseField name="termRealization" type="boolean">`true` when the loan was realized on its expired term rather than on its health.</ResponseField>
         <ResponseField name="auctionId" type="string">The Dutch auction that sold some or all of the collateral, or `null`.</ResponseField>
@@ -77,23 +78,30 @@ Filter by settlement date with `from` and `to`, and add `format=csv` for the sam
         <ResponseField name="lateProceeds" type="string">On a written-off record, the cash its router delivered to the market after the write-off (late proceeds), in borrow asset units, or `null` when none arrived. Present on written-off router records when the router could be read.</ResponseField>
         <ResponseField name="lateProceedsTxHash" type="string">The router settlement that carried the late proceeds to the market, or `null`. `settledTxHash` stays the write-off.</ResponseField>
         <ResponseField name="lateProceedsAt" type="string">ISO 8601 timestamp of that transaction's block, or `null`.</ResponseField>
-        <ResponseField name="totalDebtAtSeizure" type="string">The loan's whole debt when it was seized, in borrow asset units. Present when the market's record could be read, like the five fields below.</ResponseField>
+        <ResponseField name="totalDebtAtSeizure" type="string">The loan's whole debt when it was seized, in borrow asset units. Present when the market's record could be read, like the fields below up to `reserveCovered`.</ResponseField>
         <ResponseField name="principalOwed" type="string">The principal the record claimed, in borrow asset units.</ResponseField>
-        <ResponseField name="writtenOffAtSeizure" type="string">Debt the seizure wrote off at once because the collateral could not cover it, or `null`.</ResponseField>
+        <ResponseField name="writtenOffAtSeizure" type="string">Debt the seizure wrote off at once because neither the collateral nor money held for the loan covered it, or `null`.</ResponseField>
         <ResponseField name="seizureReserveCovered" type="string">What the insurance fund paid toward that write-off, or `null`.</ResponseField>
         <ResponseField name="shortfall" type="string">Principal neither the sale nor the insurance fund covered, which the pool bore. `null` when there is none, or while the market's record is still open.</ResponseField>
+        <ResponseField name="lossUnread" type="boolean">Present and `true` when a chain read failed, so a `null` `writtenOffAtSeizure`, `seizureReserveCovered` or `shortfall` does not prove that nothing was lost or paid. Read the record again shortly.</ResponseField>
         <ResponseField name="reserveCovered" type="string">What the insurance fund paid when the market's record settled, or `null`.</ResponseField>
         <ResponseField name="recoveryApplied" type="string">Of the proceeds, what the market applied to the loan's debt when the loan was still open at settlement, in borrow asset units, or `null` when nothing was applied. Read from the settlement receipt, the same source as the loan statement.</ResponseField>
         <ResponseField name="principalRecovered" type="string">The part of `recoveryApplied` that repaid principal, or `null`.</ResponseField>
-        <ResponseField name="surplusReturned" type="string">Proceeds above the debt that the settlement paid back to this loan's borrower, in borrow asset units, or `null` when none was paid.</ResponseField>
-        <ResponseField name="surplusEscrowed" type="string">Proceeds above the debt that the settlement held in escrow for the borrower because a direct payment could not be made, or `null`.</ResponseField>
+        <ResponseField name="writeOffRecovered" type="string">What the pool took at settlement beyond this record's own claim and penalty: debt a seizure wrote off, or what other liquidations of the loan still lacked. `null` when none.</ResponseField>
+        <ResponseField name="surplusReturned" type="string">Proceeds left once the loan owed nothing, paid to this loan's borrower by the settlement, in borrow asset units, or `null` when none was paid.</ResponseField>
+        <ResponseField name="surplusEscrowed" type="string">The same, held in escrow for the borrower because the payment could not be made, or `null`.</ResponseField>
+        <ResponseField name="surplusHeld" type="string">What the credit desk holds now for the loan, on the record whose settlement set it aside. While another sale of the same loan is open, the credit desk holds everything beyond the open claims of the pool and the advance of the insurance fund. It pays penalties and open debt first and is not yet money of the borrower. Absent when nothing is held.</ResponseField>
+        <ResponseField name="surplusReleased" type="string">What the credit desk held for the loan when this record settled, and has since used or paid out in a later sale or seizure of the loan. Absent otherwise.</ResponseField>
+        <ResponseField name="heldUsedAtSeizure" type="string">Money held for the loan from an earlier sale that paid debt at this seizure, because the loan's last collateral did not cover it. It is used before the insurance fund is asked. Absent when none was used.</ResponseField>
+        <ResponseField name="paidFromHeld" type="boolean">Present and `true` when the record closed without sale proceeds and money held for the loan paid its claim. A record closed after its timeout still reads `WRITTEN_OFF` then, although nothing was lost on it.</ResponseField>
+        <ResponseField name="heldUnread" type="boolean">Present and `true` when what the credit desk holds now for the loan could not be read. `surplusHeldAtSettlement` then replaces `surplusHeld` and names what was held when this record settled. Read the record again shortly.</ResponseField>
       </Expandable>
     </ResponseField>
   </Expandable>
 </ResponseField>
 
 <Note>
-  The router fields are absent, not `false`, when the router could not be read and on `venue-` records. Read `collateralStranded` only where `routerAddress` is present. The loss and recovery fields from `totalDebtAtSeizure` on are absent when the market's record could not be read, and the four recovery fields stay `null` while the record is not settled.
+  The router fields are absent, not `false`, when the router could not be read and on `venue-` records. Read `collateralStranded` only where `routerAddress` is present. The loss and recovery fields from `totalDebtAtSeizure` on are absent when the market's record could not be read, and the five recovery fields from `recoveryApplied` to `surplusEscrowed` stay `null` while the record is not settled.
 </Note>
 
 <RequestExample>
@@ -121,12 +129,15 @@ const toReopen = data.settledLiquidations.filter((l) => l.reopenable === true);
         "id": "secliq_006",
         "liquidationId": "16",
         "marketLiquidationId": "16",
-        "marketId": "clx_secmarket_001",
+        "marketId": "cmssh7p1k0001cghxq2m4v8rz",
         "loanId": "11",
         "marketAddress": "0x70a0e25c7b768b87e658348b3b577678a173e038",
         "collateralAmount": "90.0",
         "debtOwed": "8120.0",
-        "tokenAddress": "0x9c41e7b2d05f38a61c4e0b7d93a2f15e68c3d7a4",
+        "tokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+        "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+        "collateralTokenSymbol": "ACME",
+        "collateralDecimals": 18,
         "borrower": "0x4e1b2c93d07a5f68e3b9d15c02a7f4e6b8d31a90",
         "termRealization": false,
         "auctionId": null,
@@ -153,6 +164,7 @@ const toReopen = data.settledLiquidations.filter((l) => l.reopenable === true);
         "reserveCovered": null,
         "recoveryApplied": null,
         "principalRecovered": null,
+        "writeOffRecovered": null,
         "surplusReturned": null,
         "surplusEscrowed": null,
         "settledOn": "router"
@@ -161,12 +173,15 @@ const toReopen = data.settledLiquidations.filter((l) => l.reopenable === true);
         "id": "secliq_004",
         "liquidationId": "14",
         "marketLiquidationId": "14",
-        "marketId": "clx_secmarket_001",
+        "marketId": "cmssh7p1k0001cghxq2m4v8rz",
         "loanId": "7",
         "marketAddress": "0x70a0e25c7b768b87e658348b3b577678a173e038",
         "collateralAmount": "220.0",
         "debtOwed": "21159.2",
-        "tokenAddress": "0x9c41e7b2d05f38a61c4e0b7d93a2f15e68c3d7a4",
+        "tokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+        "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+        "collateralTokenSymbol": "ACME",
+        "collateralDecimals": 18,
         "borrower": "0xabc7f1093d5e26b804a1c3f78de025916b47c0d3",
         "termRealization": false,
         "auctionId": null,
@@ -193,6 +208,7 @@ const toReopen = data.settledLiquidations.filter((l) => l.reopenable === true);
         "reserveCovered": null,
         "recoveryApplied": null,
         "principalRecovered": null,
+        "writeOffRecovered": null,
         "surplusReturned": null,
         "surplusEscrowed": null,
         "settledOn": "router"

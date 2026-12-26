@@ -1,0 +1,157 @@
+---
+title: 'Remove Collateral Token'
+api: 'POST /lending-external-securities-v2/api/markets/{marketId}/collateral-tokens/{tokenAddress}/remove'
+description: 'Take a further collateral token off a credit desk'
+---
+
+Builds the transaction that removes one further collateral token from the desk, and confirms it with `txHash`. Nobody can open a loan against the token afterwards. Closed loans, price history and pledge records on it stay readable.
+
+The transaction needs `DEFAULT_ADMIN_ROLE` on the market, or the `unlistCollateral` [function permission](/endpoints/lending/set-permissions). It is available at any time, also during the notice period of a token that is not open yet.
+
+## When Removal Is Refused
+
+| State | Refused with |
+|---|---|
+| The token is the first token of the desk. It stays for the life of the desk | `FIRST_COLLATERAL_TOKEN` |
+| Any amount of the token is still pledged. `details.totalCollateral` carries it | `COLLATERAL_IN_USE` |
+| The token is open and any liquidation on the desk is not settled, on whichever token it runs | `COLLATERAL_IN_USE` |
+| An auction of the token is still running | `COLLATERAL_IN_USE` |
+
+To wind a token down, first close it for new credit with `collateralFactor: 0` on [Update Collateral Token](/endpoints/lending/update-collateral-token), then remove it once its last loan is closed.
+
+A removed token can be added again with [Add Collateral Token](/endpoints/lending/add-collateral-token). It then gets a new oracle, a new adapter and a new notice period.
+
+## Path Parameters
+
+<ParamField path="marketId" type="string" required>The market's record ID, as `id` on [List Markets](/endpoints/lending/list-markets), not its contract address. See [Market IDs](/endpoints/lending/list-markets#market-ids).</ParamField>
+
+<ParamField path="tokenAddress" type="string" required>The collateral token, as `tokenAddress` on [List Collateral Tokens](/endpoints/lending/list-collateral-tokens).</ParamField>
+
+## Body Parameters
+
+<ParamField body="signerAddress" type="string">The wallet you intend to sign with. It must be a verified wallet of your instance. The transaction is then checked for this wallet before it is handed out.</ParamField>
+
+<ParamField body="txHash" type="string">Hash of the transaction you broadcast for this operation. Send it to confirm the transaction and record the result. Omit it to receive the calldata.</ParamField>
+
+The body is strict. A field that is not listed here is refused with `VALIDATION_ERROR`.
+
+## Response Fields
+
+The calldata response:
+
+<ResponseField name="data" type="object">
+  <Expandable>
+    <ResponseField name="action" type="string">`SIGN_TRANSACTION`.</ResponseField>
+    <ResponseField name="transaction" type="object">Unsigned `unlistCollateral` transaction, `{ to, data, value, chainId }`, addressed to the market.</ResponseField>
+    <ResponseField name="functionName" type="string">`unlistCollateral`.</ResponseField>
+    <ResponseField name="requiredRole" type="string">`DEFAULT_ADMIN_ROLE`.</ResponseField>
+    <ResponseField name="heldByThisInstance" type="boolean | null">`true` when a wallet of your instance can sign, `false` when none can, `null` when that could not be read. A `false` means another party has to sign.</ResponseField>
+    <ResponseField name="signerAddress" type="string | null">The wallet of your instance that can sign, or the one you sent.</ResponseField>
+    <ResponseField name="note" type="string | null">Why no wallet of your instance can sign, when that is the case.</ResponseField>
+    <ResponseField name="tokenAddress" type="string">Token contract, lowercased.</ResponseField>
+    <ResponseField name="warnings" type="array">Always empty.</ResponseField>
+    <ResponseField name="confirmWith" type="object">`{ endpoint, field }`: this route, `txHash` as the field.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+The confirmed response carries `txHash`, `signedBy`, `tokenAddress` and `listed: false`. The removal is written to the audit log as `LENDING_COLLATERAL_REMOVED`.
+
+<RequestExample>
+```bash cURL
+curl -X POST "https://api.trusset.org/lending-external-securities-v2/api/markets/{marketId}/collateral-tokens/0x4edb883598e5dbd5b78810b0d084e4311e33e596/remove" \
+  -H "X-API-Key: trusset_your_key_here" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+```typescript TypeScript
+const url = `https://api.trusset.org/lending-external-securities-v2/api/markets/${marketId}/collateral-tokens/${tokenAddress}/remove`;
+const headers = { 'X-API-Key': 'trusset_your_key_here', 'Content-Type': 'application/json' };
+
+const build = await fetch(url, { method: 'POST', headers, body: JSON.stringify({}) });
+const { data: calldata } = await build.json();
+
+const tx = await wallet.sendTransaction(calldata.transaction);
+await tx.wait();
+
+const confirm = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ txHash: tx.hash }) });
+const { data } = await confirm.json();
+```
+</RequestExample>
+
+<ResponseExample>
+```json Calldata Response
+{
+  "success": true,
+  "data": {
+    "action": "SIGN_TRANSACTION",
+    "transaction": {
+      "to": "0x70a0e25c7b768b87e658348b3b577678a173e038",
+      "data": "0x...",
+      "chainId": 11155111,
+      "value": "0"
+    },
+    "functionName": "unlistCollateral",
+    "requiredRole": "DEFAULT_ADMIN_ROLE",
+    "requiredSigner": null,
+    "heldByThisInstance": true,
+    "signerAddress": "0x1234f9a07c6b53d81e2a4f70c9b385d6014a7e52",
+    "note": null,
+    "heldBy": "ROLE",
+    "tokenAddress": "0x4edb883598e5dbd5b78810b0d084e4311e33e596",
+    "warnings": [],
+    "confirmWith": {
+      "endpoint": "POST /lending-external-securities-v2/api/markets/cmssh7p1k0001cghxq2m4v8rz/collateral-tokens/0x4edb883598e5dbd5b78810b0d084e4311e33e596/remove",
+      "field": "txHash"
+    }
+  }
+}
+```
+```json Confirmed Response
+{
+  "success": true,
+  "data": {
+    "txHash": "0x838f30be10bb2333d57af6b56521c6701440a2276370d32eeb728a4a6c02fa4d",
+    "signedBy": "0x1234f9a07c6b53d81e2a4f70c9b385d6014a7e52",
+    "tokenAddress": "0x4edb883598e5dbd5b78810b0d084e4311e33e596",
+    "listed": false
+  }
+}
+```
+```json Error - Still Pledged
+{
+  "success": false,
+  "error": {
+    "code": "COLLATERAL_IN_USE",
+    "message": "320.0 NORD32 still secure loans on this desk. It can be removed once none of it is pledged.",
+    "details": {
+      "tokenAddress": "0x4edb883598e5dbd5b78810b0d084e4311e33e596",
+      "totalCollateral": "320.0"
+    }
+  }
+}
+```
+</ResponseExample>
+
+## Error Codes
+
+| Code | HTTP | Cause |
+|---|---|---|
+| `VALIDATION_ERROR` | `400` | `tokenAddress` or `signerAddress` is not an address, or the body carries a field that is not listed on this page |
+| `NO_MARKET_ADDRESS` | `400` | The market has no on-chain address recorded |
+| `MISSING_MARKET_ID` | `400` | `marketId` is longer than 100 characters |
+| `TX_WRONG_ARGS` | `400` | The confirmed transaction did not remove this token from this market |
+| `SIGNER_NOT_AUTHORIZED` | `403` | `signerAddress` is not a verified wallet of your instance, or the wallet may not sign this step |
+| `MARKET_NOT_FOUND` | `404` | No market with this ID on your instance. See [Market IDs](/endpoints/lending/list-markets#market-ids) |
+| `COLLATERAL_NOT_LISTED` | `404` | The desk does not accept this token |
+| `FIRST_COLLATERAL_TOKEN` | `409` | The token is the first token of the desk |
+| `COLLATERAL_IN_USE` | `409` | The token is still pledged or in an auction, or a liquidation on the desk is open. See [When Removal Is Refused](#when-removal-is-refused) |
+| `COLLATERAL_ALREADY_LISTED` | `409` | The token was added again after the confirmed transaction |
+| `MARKET_PENDING_CURATOR` | `409` | The market has no lender of record yet |
+| `DESK_UPGRADE_REQUIRED` | `409` | The market runs an implementation that takes one collateral token, so it has no further one. See [Upgrade Market](/endpoints/lending/upgrade-market) |
+| `TX_WOULD_REVERT` | `409` | The network refuses the transaction, so it was not handed out |
+| `COLLATERAL_REMOVE_FAILED` | `500` | The token could not be removed and no more specific code applied |
+| `MARKET_STATE_UNAVAILABLE` | `503` | The market could not be read, or the network does not show the confirmed transaction yet. Send the same request again shortly |
+| `CHAIN_UNAVAILABLE` | `503` | The network did not answer. Retry shortly |
+| `SERVICE_UNAVAILABLE` | `503` | The market's records could not be reached. Retry shortly |
+
+Confirming with `txHash` can also return any [transaction verification error](/endpoints/introduction#confirm-a-transaction).

@@ -6,7 +6,7 @@ description: 'List loans that can be liquidated now, on health or on an expired 
 
 Scans the market's active loans and returns every loan that [Liquidate Loan](/endpoints/lending/liquidate) would accept now. A loan qualifies on either of two triggers. Its health factor is below `1.0`, or its term has run past its effective due date plus the grace period, however healthy its collateral is. A market that makes open-ended loans has only the first trigger.
 
-The first scan reads every loan the market has ever opened. Later scans read only the loans still known to be active plus any opened since, so the cost grows with the active book. Poll it on a schedule rather than per page view.
+The first scan reads every loan the market has ever opened. Later scans read only the loans still known to be active plus any opened since, so the cost grows with the active book. Poll it on a schedule rather than per page view. [Check Liquidations](/endpoints/lending/trigger-check) checks the health of the loans on all your markets in one call and prepares the transactions.
 
 <Warning>
   Check `readFailed` before you trust an empty list. The scan reads the loans, their terms and the auction venue, and `complete` says which of the three were read in full. If the market's loan counter cannot be read, `totalActiveLoans` is `null` and the lists are empty. A loan whose own read failed is left out. When the term reads fail, loans that qualify only on their term can be missing. When the auction scan fails, every listed loan carries `auctionStateUnknown: true`, because it may have an auction open that [Liquidate Loan](/endpoints/lending/liquidate) would refuse. An empty `liquidatableLoans` proves a healthy book only when `readFailed` is `false`. If the read fails outright, the call answers `503 CHAIN_READ_FAILED` instead of an empty list.
@@ -26,7 +26,8 @@ The first scan reads every loan the market has ever opened. Later scans read onl
       <Expandable>
         <ResponseField name="loanId" type="string">On-chain loan ID. Pass this to [Liquidate Loan](/endpoints/lending/liquidate).</ResponseField>
         <ResponseField name="borrower" type="string">Borrower address.</ResponseField>
-        <ResponseField name="collateralAmount" type="string">Collateral pledged, in collateral token units.</ResponseField>
+        <ResponseField name="collateralTokenAddress" type="string">The token the loan is secured with, with `collateralTokenSymbol` and `collateralDecimals` beside it.</ResponseField>
+        <ResponseField name="collateralAmount" type="string">Collateral pledged, in collateral token units. `null` when the decimals of the token could not be read.</ResponseField>
         <ResponseField name="principal" type="string">Outstanding principal, in borrow asset units.</ResponseField>
         <ResponseField name="accruedInterest" type="string">Accrued unpaid interest, in borrow asset units.</ResponseField>
         <ResponseField name="debt" type="string">`principal` plus `accruedInterest`, in borrow asset units.</ResponseField>
@@ -41,6 +42,7 @@ The first scan reads every loan the market has ever opened. Later scans read onl
       <Expandable>
         <ResponseField name="loanId" type="string">On-chain loan ID.</ResponseField>
         <ResponseField name="borrower" type="string">Borrower address.</ResponseField>
+        <ResponseField name="collateralTokenAddress" type="string">The token the loan is secured with, with `collateralTokenSymbol` and `collateralDecimals` beside it.</ResponseField>
         <ResponseField name="dueAt" type="string">Unix seconds the loan falls due under its own term.</ResponseField>
         <ResponseField name="effectiveDueAt" type="string">Unix seconds of the effective due date: `dueAt`, or the market's due floor when that is later.</ResponseField>
         <ResponseField name="graceEnd" type="string">Unix seconds the grace period ends. After this the loan is liquidatable whatever its health.</ResponseField>
@@ -52,7 +54,8 @@ The first scan reads every loan the market has ever opened. Later scans read onl
       <Expandable>
         <ResponseField name="loanId" type="string">On-chain loan ID.</ResponseField>
         <ResponseField name="borrower" type="string">Borrower address.</ResponseField>
-        <ResponseField name="auctionId" type="string">The auction realizing this loan.</ResponseField>
+        <ResponseField name="collateralTokenAddress" type="string">The token the loan is secured with, with `collateralTokenSymbol` and `collateralDecimals` beside it.</ResponseField>
+        <ResponseField name="auctionId" type="string">The auction realizing this loan, counted per auction venue. On a desk with several collateral tokens, pass it with `tokenAddress`.</ResponseField>
         <ResponseField name="endTime" type="integer">Unix seconds when bidding closes.</ResponseField>
         <ResponseField name="expired" type="boolean">`true` once `endTime` has passed. Such an auction waits for [Settle Expired Auction](/endpoints/lending/settle-expired-auction).</ResponseField>
         <ResponseField name="collateralRemaining" type="string">Collateral still for sale, in collateral token units.</ResponseField>
@@ -67,14 +70,14 @@ The first scan reads every loan the market has ever opened. Later scans read onl
       <Expandable>
         <ResponseField name="loans" type="boolean">Every active loan was read.</ResponseField>
         <ResponseField name="terms" type="boolean">Every loan term was read.</ResponseField>
-        <ResponseField name="auctions" type="boolean">The auction venue was read in full.</ResponseField>
+        <ResponseField name="auctions" type="boolean">The auction venue was read in full. On a desk with several collateral tokens, the venue of every token.</ResponseField>
       </Expandable>
     </ResponseField>
   </Expandable>
 </ResponseField>
 
 <Note>
-  Health factors are computed against the oracle's stored price, and term enforceability against the time of the read. If the price is stale the health figures are stale too, and [Liquidate Loan](/endpoints/lending/liquidate) refuses every loan with `PRICE_STALE` until a fresh price is on the oracle or the call carries an accepted `signedPrice`. Push a current price with [Sync Oracle Price](/endpoints/lending/sync-oracle) before acting on this list. When the staleness is a guardian halt, the refusal reads `PRICE_HALTED` instead, no signed price lifts it, and the liquidations wait until the halt ends; [Get Oracle Halt](/endpoints/lending/get-oracle-halt) says when.
+  Health factors are computed against the stored price of each loan's collateral token, and term enforceability against the time of the read. If the price is stale the health figures are stale too, and [Liquidate Loan](/endpoints/lending/liquidate) refuses every loan with `PRICE_STALE` until a fresh price is on the oracle or the call carries an accepted `signedPrice`. Push a current price with [Sync Oracle Price](/endpoints/lending/sync-oracle) before acting on this list. When the staleness is a guardian halt, the refusal reads `PRICE_HALTED` instead, no signed price lifts it, and the liquidations wait until the halt ends; [Get Oracle Halt](/endpoints/lending/get-oracle-halt) says when.
 </Note>
 
 <RequestExample>
@@ -104,21 +107,27 @@ const onTerm = data.liquidatableLoans.filter((loan) => loan.trigger !== 'HEALTH'
       {
         "loanId": "7",
         "borrower": "0xabc7f1093d5e26b804a1c3f78de025916b47c0d3",
+        "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+        "collateralTokenSymbol": "ACME",
+        "collateralDecimals": 18,
         "collateralAmount": "500.0",
         "principal": "42000.0",
         "accruedInterest": "318.4",
         "debt": "42318.4",
-        "healthFactor": "0.942",
+        "healthFactor": "0.942025218344738931",
         "trigger": "HEALTH"
       },
       {
-        "loanId": "9",
+        "loanId": "12",
         "borrower": "0x4e1b2c93d07a5f68e3b9d15c02a7f4e6b8d31a90",
+        "collateralTokenAddress": "0x4edb883598e5dbd5b78810b0d084e4311e33e596",
+        "collateralTokenSymbol": "NORD32",
+        "collateralDecimals": 18,
         "collateralAmount": "220.0",
         "principal": "15000.0",
         "accruedInterest": "96.25",
         "debt": "15096.25",
-        "healthFactor": "1.61",
+        "healthFactor": "1.147198807650908212",
         "trigger": "TERM",
         "term": {
           "dueAt": "1780300800",
@@ -130,8 +139,11 @@ const onTerm = data.liquidatableLoans.filter((loan) => loan.trigger !== 'HEALTH'
     ],
     "termedLoans": [
       {
-        "loanId": "9",
+        "loanId": "12",
         "borrower": "0x4e1b2c93d07a5f68e3b9d15c02a7f4e6b8d31a90",
+        "collateralTokenAddress": "0x4edb883598e5dbd5b78810b0d084e4311e33e596",
+        "collateralTokenSymbol": "NORD32",
+        "collateralDecimals": 18,
         "dueAt": "1780300800",
         "effectiveDueAt": "1780300800",
         "graceEnd": "1780560000",
@@ -157,11 +169,14 @@ const onTerm = data.liquidatableLoans.filter((loan) => loan.trigger !== 'HEALTH'
       {
         "loanId": "7",
         "borrower": "0xabc7f1093d5e26b804a1c3f78de025916b47c0d3",
+        "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+        "collateralTokenSymbol": "ACME",
+        "collateralDecimals": 18,
         "collateralAmount": "500.0",
         "principal": "42000.0",
         "accruedInterest": "318.4",
         "debt": "42318.4",
-        "healthFactor": "0.942",
+        "healthFactor": "0.942025218344738931",
         "trigger": "HEALTH",
         "auctionStateUnknown": true
       }

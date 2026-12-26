@@ -8,16 +8,24 @@ Returns a single readiness verdict, the individual checks behind it, and ready-t
 
 Readiness spans three parties. Contract wiring is set up by the factory at deployment and rarely needs attention. The market admin and the oracle owner exist only once a lender of record has taken the market. Token-side authorization depends on parties outside Trusset: the collateral token's agent administrator, its compliance administrator and its identity registry operator. That layer is the one that usually blocks a new market.
 
+On a credit desk with several collateral tokens, `fullyConfigured` covers every token: it is `false` while a step of a further token is open or could not be read. The checks beside it cover the desk and its first token. `collateralSetup` lists what is still open for the further ones, and `tokenAddress` returns the full answer for one of them.
+
 ## Path Parameters
 
 <ParamField path="marketId" type="string" required>The market's record ID, as `id` on [List Markets](/endpoints/lending/list-markets), not its contract address. See [Market IDs](/endpoints/lending/list-markets#market-ids).</ParamField>
+
+## Query Parameters
+
+<ParamField query="tokenAddress" type="string">
+  A collateral token of the desk. The answer is then given for that token, with its adapter, oracle and auction venue. Defaults to the first token.
+</ParamField>
 
 ## Response Fields
 
 <ResponseField name="data" type="object">
   <Expandable>
     <ResponseField name="fullyConfigured" type="boolean">
-      The single flag to gate a market on. It is `true` only when every check holds. The market has a lender of record, and its router and insurance fund are wired with the router accepting the market. The adapter is authorized on the collateral token and the router is an eligible holder of it. The instance's wallet can sign oracle prices and holds `LIQUIDATOR_ROLE`.
+      The single flag to gate a market on. It is `true` only when every check holds. The market has a lender of record, and its router and insurance fund are wired with the router accepting the market. The adapter is authorized on the collateral token and the router is an eligible holder of it. The instance's wallet can sign oracle prices and holds `LIQUIDATOR_ROLE`. On a desk with several collateral tokens, no step of a further token is open. With `tokenAddress` it covers the desk and that token only.
     </ResponseField>
     <ResponseField name="liquidationContract" type="string">Liquidation router the market is wired to.</ResponseField>
     <ResponseField name="insuranceFund" type="string">Insurance fund the market is wired to.</ResponseField>
@@ -79,6 +87,31 @@ Readiness spans three parties. Contract wiring is set up by the factory at deplo
       </Expandable>
     </ResponseField>
     <ResponseField name="holderOnboarding" type="object">Registry steps a wallet of your instance can complete itself, keyed by step (`verifyAdapterAsHolder`, `verifyRouterAsHolder`, `verifyVenueAsHolder`), each with `onboarder`, `phase`, `transactions`, `signatures` and `description`. Run them with [Configure Market](/endpoints/lending/configure-market#registering-a-holder-from-your-own-wallet).</ResponseField>
+    <ResponseField name="collateralSetup" type="object | null">
+      The open steps of the further collateral tokens. Present unless `tokenAddress` names one of them. `null` when they could not be read.
+      <Expandable>
+        <ResponseField name="openSteps" type="integer">How many steps are open across all further tokens. `0` on a desk with one token.</ResponseField>
+        <ResponseField name="steps" type="array">Each `{ key, action, tokenAddress, tokenSymbol }`. `key` is the action and the token joined by a colon, for example `grantAgentRoleToAdapter:0x4edb...e596`. Send it as `action` to [Configure Market](/endpoints/lending/configure-market).</ResponseField>
+        <ResponseField name="waitingForCurator" type="array">Steps in the same form that wait for a lender of record.</ResponseField>
+        <ResponseField name="unchecked" type="array">Checks that could not be made, as `adapter`, `router`, `venue` or `oracle` and the token joined by a colon. `oracle` also stands here when there is no wallet to check as price signer.</ResponseField>
+        <ResponseField name="underNotice" type="array">Tokens whose seven day notice still runs, each `{ tokenAddress, symbol, opensAt }`.</ResponseField>
+      </Expandable>
+    </ResponseField>
+    <ResponseField name="collateralStatus" type="array | null">
+      One object per collateral token, the first included, when the desk has further tokens. `[]` on a desk with one token, `null` when the tokens could not be read. Each carries the fields of [List Collateral Tokens](/endpoints/lending/list-collateral-tokens) and the following.
+      <Expandable>
+        <ResponseField name="state" type="string">`OPEN`, `NOTICE` while the notice runs, or `CLOSED` when `collateralFactor` is `0`.</ResponseField>
+        <ResponseField name="underNotice" type="boolean">Whether the notice still runs.</ResponseField>
+        <ResponseField name="oracle" type="object">`address`, `owner`, `pendingOwner`, `price`, `priceUpdatedAt`, `priceAge`, `maxPriceAge`, `priceStale`, `maxDeviationBps`, `halted`, `fixed`, `externalFeed`, `signerAddress` and `signerAuthorized` of this token's oracle.</ResponseField>
+        <ResponseField name="collateralAuth" type="object">`{ mode, adapterAuthorized, requirement, identityRegistry }` for this token's adapter.</ResponseField>
+        <ResponseField name="routerAuth" type="object">`{ routerAddress, routerAuthorized, requirement }`: whether the router may hold this token.</ResponseField>
+        <ResponseField name="auctionVenue" type="object">`{ address, admitted, requirement }` for this token's auction venue.</ResponseField>
+        <ResponseField name="supplyCaps" type="object">`{ maxTotalCollateral, maxUserCollateral, currentTotalCollateral }` in token units.</ResponseField>
+        <ResponseField name="setup" type="object">`{ steps, openSteps, waitingForCurator, unchecked }` for this token.</ResponseField>
+        <ResponseField name="readFailed" type="boolean">`true` when a read of this token failed.</ResponseField>
+      </Expandable>
+    </ResponseField>
+    <ResponseField name="collateralTokenAddress" type="string">Present when `tokenAddress` names a further token, with `collateralTokenSymbol`. The keys of `configurationCalldata`, `blockedSteps` and `holderOnboarding` and the entries of `waitingForCurator` then carry the token after a colon.</ResponseField>
   </Expandable>
 </ResponseField>
 
@@ -97,7 +130,7 @@ Readiness spans three parties. Contract wiring is set up by the factory at deplo
 | `authorizeRelayerOnOracle` | The instance's wallet cannot sign prices on the oracle | The oracle owner |
 | `grantLiquidatorRole` | The instance's wallet lacks `LIQUIDATOR_ROLE` | The market admin |
 
-The key is the `action` to name on [Configure Market](/endpoints/lending/configure-market) and [Confirm Configuration](/endpoints/lending/confirm-configuration).
+The key is the `action` to name on [Configure Market](/endpoints/lending/configure-market) and [Confirm Configuration](/endpoints/lending/confirm-configuration). `setInsuranceFund` and `grantLiquidatorRole` are steps of the desk and are offered once. The others exist for each collateral token.
 
 ## Requirement Values
 
@@ -170,7 +203,7 @@ for (const [key, step] of Object.entries(data.configurationCalldata)) {
   "data": {
     "liquidationContract": "0x067A3FeEA46649AdAd8e31c33B3a4D8774b8d8cF",
     "insuranceFund": "0x8F1A4c2e9b7d3056a1E8C4f29D0b7a3e5c619c22",
-    "adapter": "0x4D2b9E71c3a05F8D6e2b41c7a9F03D58E6b177aE",
+    "adapter": "0x4D2B93F70e18C6a5d34B027fe95C81A6730D77AE",
     "liquidationConfigured": true,
     "insuranceFundConfigured": true,
     "adapterConfigured": true,
@@ -195,7 +228,16 @@ for (const [key, step] of Object.entries(data.configurationCalldata)) {
     "waitingForCurator": [],
     "configurationCalldata": {},
     "blockedSteps": {},
-    "liquidationRouterAddress": "0x067a3feea46649adad8e31c33b3a4d8774b8d8cf"
+    "holderOnboarding": {},
+    "liquidationRouterAddress": "0x067a3feea46649adad8e31c33b3a4d8774b8d8cf",
+    "collateralStatus": [],
+    "collateralSetup": {
+      "openSteps": 0,
+      "steps": [],
+      "waitingForCurator": [],
+      "unchecked": [],
+      "underNotice": []
+    }
   }
 }
 ```
@@ -205,7 +247,7 @@ for (const [key, step] of Object.entries(data.configurationCalldata)) {
   "data": {
     "liquidationContract": "0x067A3FeEA46649AdAd8e31c33B3a4D8774b8d8cF",
     "insuranceFund": "0x8F1A4c2e9b7d3056a1E8C4f29D0b7a3e5c619c22",
-    "adapter": "0x4D2b9E71c3a05F8D6e2b41c7a9F03D58E6b177aE",
+    "adapter": "0x4D2B93F70e18C6a5d34B027fe95C81A6730D77AE",
     "liquidationConfigured": true,
     "insuranceFundConfigured": true,
     "adapterConfigured": true,
@@ -258,5 +300,8 @@ for (const [key, step] of Object.entries(data.configurationCalldata)) {
 |---|---|---|
 | `NO_MARKET_ADDRESS` | `400` | The market has no on-chain address recorded |
 | `MISSING_MARKET_ID` | `400` | `marketId` is longer than 100 characters |
+| `VALIDATION_ERROR` | `400` | `tokenAddress` is not an address |
 | `MARKET_NOT_FOUND` | `404` | No market with this ID on your instance |
+| `COLLATERAL_NOT_LISTED` | `404` | The desk does not accept `tokenAddress` as collateral |
 | `ROUTER_UNRESOLVED` | `503` | The record carries no router address and the market's router could not be read. Retry |
+| `MARKET_STATE_UNAVAILABLE` | `503` | `tokenAddress` was sent and the collateral tokens of the desk could not be read. Retry shortly |

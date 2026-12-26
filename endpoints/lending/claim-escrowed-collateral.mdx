@@ -14,6 +14,8 @@ The adapter returns collateral when a repaid loan closes, when the borrower with
 
 The transaction targets the custody adapter, not the market contract. `claimEscrowedCollateral()` takes no arguments and pays out the escrow of the wallet that signs it. Signing with any other wallet claims that wallet's own escrow, or reverts when it has none. `holderAddress` only decides whose escrow is checked before the calldata is handed back. It does not appear in the transaction and cannot redirect the claim.
 
+On a credit desk with several collateral tokens, each token has its own custody adapter, and one claim empties one adapter. Name the token in `collateralTokenAddress`. When its escrow is empty and another token's is not, `NO_ESCROWED_COLLATERAL` names that token.
+
 ## Path Parameters
 
 <ParamField path="marketId" type="string" required>The market's record ID, as `id` on [List Markets](/endpoints/lending/list-markets), not its contract address. See [Market IDs](/endpoints/lending/list-markets#market-ids). Must be a `CUSTODY` market.</ParamField>
@@ -24,11 +26,15 @@ The transaction targets the custody adapter, not the market contract. `claimEscr
   Address whose escrow is to be claimed, `0x` followed by 40 hex characters. When supplied, the adapter's escrow is read first. An empty escrow is refused with `NO_ESCROWED_COLLATERAL`, and an escrow the collateral token still refuses to deliver to this address with `COLLATERAL_TRANSFER_RESTRICTED`, rather than handing back a transaction that reverts once paid for. If the escrow cannot be read, or neither the token's verdict nor the simulated claim gives an answer, the calldata is still returned; `escrowedCollateral` is null when the escrow was not read.
 </ParamField>
 
+<ParamField body="collateralTokenAddress" type="string">
+  The collateral token whose custody adapter is meant. Defaults to the market's first token.
+</ParamField>
+
 <ParamField body="txHash" type="string">
   Hash of the mined `claimEscrowedCollateral` transaction, `0x` followed by 64 hex characters. Send it to confirm the claim and record it. Omit it to receive the calldata. `holderAddress` stays optional on the confirm: when supplied, the receipt must carry a claim for that address, and only that claim is recorded.
 </ParamField>
 
-A field this route does not take is refused with `400 UNKNOWN_FIELD`, naming the field and the accepted ones (`holderAddress`, `txHash`), so a misspelt `holderAddress` never returns a transaction that skipped the checks above.
+A field this route does not take is refused with `400 UNKNOWN_FIELD`, naming the field and the accepted ones (`holderAddress`, `collateralTokenAddress`, `txHash`), so a misspelt `holderAddress` never returns a transaction that skipped the checks above.
 
 ## Response Fields
 
@@ -42,11 +48,12 @@ A claim that is never confirmed is still booked. When a loan with escrowed colla
     <ResponseField name="transaction" type="object">Unsigned transaction, `{ to, data, value, chainId }`, targeting the custody adapter.</ResponseField>
     <ResponseField name="functionName" type="string">`claimEscrowedCollateral`.</ResponseField>
     <ResponseField name="adapterAddress" type="string">Custody adapter the transaction targets.</ResponseField>
+    <ResponseField name="collateralTokenAddress" type="string">The collateral token this answer is about, with `collateralTokenSymbol` and `collateralDecimals` beside it.</ResponseField>
     <ResponseField name="escrowedCollateral" type="string">Amount currently escrowed for `holderAddress`, as a decimal string in collateral token units. Null when `holderAddress` was not supplied or the escrow could not be read.</ResponseField>
     <ResponseField name="confirmWith" type="object">`{ endpoint, field, body }`: this route and `txHash` as the field. `body` is present only when `holderAddress` was supplied, and carries it with `txHash: null`. Returned when `txHash` is omitted.</ResponseField>
     <ResponseField name="txHash" type="string">Transaction hash. Returned when confirming with `txHash`.</ResponseField>
     <ResponseField name="blockNumber" type="integer">Block the claim was mined in. Returned when confirming.</ResponseField>
-    <ResponseField name="claims" type="array">Each `EscrowedCollateralClaimed` event the adapter emitted in the transaction, as `{ holder, amount }`: the holder, lowercased, and the amount claimed as a decimal string in collateral token units. Only the claim of `holderAddress` when it was supplied. Returned when confirming.</ResponseField>
+    <ResponseField name="claims" type="array">Each `EscrowedCollateralClaimed` event the adapter emitted in the transaction, as `{ holder, amount, collateralTokenAddress, collateralTokenSymbol, collateralDecimals }`: the holder, lowercased, the amount claimed as a decimal string, and the token it is in. Only the claim of `holderAddress` when it was supplied. Returned when confirming.</ResponseField>
     <ResponseField name="recordedRows" type="integer">`ESCROW_CLAIMED` rows this call wrote. `0` when the claim was already recorded, or when the holder has no loan on this market with escrowed collateral on record. Returned when confirming.</ResponseField>
   </Expandable>
 </ResponseField>
@@ -102,6 +109,9 @@ await fetch(url, {
     },
     "functionName": "claimEscrowedCollateral",
     "adapterAddress": "0x4d2b93f70e18c6a5d34b027fe95c81a6730d77ae",
+    "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+    "collateralTokenSymbol": "ACME",
+    "collateralDecimals": 18,
     "escrowedCollateral": "250.0",
     "confirmWith": {
       "endpoint": "POST /lending-external-securities-v2/api/positions/cmssh7p1k0001cghxq2m4v8rz/claim-escrowed-collateral",
@@ -118,7 +128,13 @@ await fetch(url, {
     "txHash": "0x74889e505a7f23e5fe576f64b1fa2fdd0325bf7df9dd1cee9452a8eeef495967",
     "blockNumber": 9284113,
     "claims": [
-      { "holder": "0xabc7f1093d5e26b804a1c3f78de025916b47c0d3", "amount": "250.0" }
+      {
+        "holder": "0xabc7f1093d5e26b804a1c3f78de025916b47c0d3",
+        "amount": "250.0",
+        "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+        "collateralTokenSymbol": "ACME",
+        "collateralDecimals": 18
+      }
     ],
     "recordedRows": 1
   }
@@ -161,11 +177,14 @@ await fetch(url, {
 | `NOT_CUSTODY_MODE` | `400` | The market runs in `FREEZE` mode, where collateral never leaves the borrower's wallet |
 | `NO_ADAPTER` | `400` | The market records no custody adapter |
 | `VALIDATION_ERROR` | `400` | `holderAddress` is not `0x` followed by 40 hex characters, or `txHash` is not `0x` followed by 64 hex characters |
-| `NO_ESCROWED_COLLATERAL` | `400` | `holderAddress` was supplied and no refused return is waiting for it. Claiming would revert. Pledged collateral comes back through a withdrawal or the repayment of the loan |
-| `TX_WRONG_TARGET` | `400` | The confirmed transaction emitted no `EscrowedCollateralClaimed` event from this market's custody adapter |
+| `NO_ESCROWED_COLLATERAL` | `400` | `holderAddress` was supplied and no refused return is waiting for it. Claiming would revert. Pledged collateral comes back through a withdrawal or the repayment of the loan. On a market with several tokens, `details.collateralTokens` lists the escrow of each token when another one holds some or could not be read |
+| `TX_WRONG_TARGET` | `400` | The confirmed transaction emitted no `EscrowedCollateralClaimed` event from a custody adapter of this market |
 | `TX_NOT_VERIFIED` | `400` | `holderAddress` was supplied with `txHash`, and the transaction claims no escrow for that address |
 | `COLLATERAL_TRANSFER_RESTRICTED` | `409` | `holderAddress` was supplied and the collateral token still refuses to deliver the escrow to it, or, where the token's verdict cannot be read, the claim simulated from `holderAddress` reverts. Claiming would revert until the restriction is lifted |
 | `MISSING_MARKET_ID` | `400` | The market ID is longer than 100 characters |
+| `COLLATERAL_NOT_LISTED` | `404` | `collateralTokenAddress` is not a collateral token of this market |
 | `MARKET_NOT_FOUND` | `404` | No market with this ID on your instance |
+| `MARKET_STATE_UNAVAILABLE` | `503` | The collateral tokens of the market could not be read. Nothing was built. Retry shortly |
+| `ESCROW_UNREADABLE` | `503` | The market used more than one custody adapter for this token, and the escrow of one of them could not be read. Nothing was built. Retry shortly |
 
 Confirming with `txHash` can also return any [transaction verification error](/endpoints/introduction#confirm-a-transaction).

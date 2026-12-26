@@ -5,6 +5,8 @@ description: "Give a market a Dutch auction venue, bid on auctions, and settle t
 
 Dutch auctions do not run on the market contract. They run on a per-market auction venue that any wallet can deploy and that the market admin binds after a lender of record has taken the market. With `useDutchAuction` on, a [liquidation](/sdk/lending/liquidations) sends seized collateral to the venue and opens an auction there instead of delivering it to the router.
 
+A venue sells one collateral token. On a market with several, each token needs its own venue: pass `tokenAddress` to `module` and `wireModule`. Without it both answer for the first token.
+
 A market priced from a live market price (`MARKET`) cannot run Dutch auctions at all, and wiring a venue for it is refused with `AUCTION_UNSUPPORTED_PRICE_SOURCE`. Nothing on this page turns auctions on. Once the venue is wired, the issuer enables `useDutchAuction` through [market configuration](/sdk/lending/markets), which is refused while no venue is wired or while the collateral token refuses it.
 
 ## Check the venue
@@ -35,7 +37,7 @@ const created = await trusset.lending.auctions.wireModule(marketId, {}, { signer
 console.log(created.moduleAddress)
 ```
 
-`moduleAddress` is `null` when the signer has no provider to read the receipt from. Read the contract address from the deployment receipt yourself in that case. A market that already names a venue is refused with `MODULE_ALREADY_SET`. The venue is not upgradeable.
+`moduleAddress` is `null` when the signer has no provider to read the receipt from. Read the contract address from the deployment receipt yourself in that case. A token that already has a venue is refused with `MODULE_ALREADY_SET`. The venue is not upgradeable.
 
 The second call, with `moduleAddress`, returns the legs still missing, so a repeated call returns fewer or none. Each leg has its own authority.
 
@@ -68,9 +70,21 @@ if (plan.action === 'SIGN_TRANSACTIONS') {
 }
 ```
 
+To wire a further token, name it on both calls:
+
+```typescript
+const created = await trusset.lending.auctions.wireModule(marketId, { tokenAddress: secondToken }, { signer: admin })
+
+if (created.moduleAddress) {
+  await trusset.lending.auctions.wireModule(marketId, { tokenAddress: secondToken, moduleAddress: created.moduleAddress }, { signer: admin })
+}
+```
+
+A venue that sells another token is refused with `MODULE_TOKEN_MISMATCH`. One that does not read its price from the token's own oracle is refused with `MODULE_ORACLE_MISMATCH`, for the first token too.
+
 Wiring has no confirm leg: `{ txHash }` is refused, and the venue is read back from the chain on the next `module` call. The other auction routes cache each market's venue for up to five minutes, so they can answer with the previous venue for that long.
 
-Passing a different `moduleAddress` replaces the market's venue. The market accepts a replacement only while the current venue has no open auction, including an expired one not yet settled. The API does not check this, so `setAuctionModule` reverts on chain in that case.
+Passing a different `moduleAddress` replaces the token's venue. The market accepts a replacement only while the current venue has no open auction, including an expired one not yet settled. The API does not check this, so `setAuctionModule` reverts on chain in that case.
 
 ## Read auctions
 
@@ -85,7 +99,9 @@ console.log(one.venueAddress, forLoan.auction?.phase)
 
 `list` returns every auction the venue still holds open: `RUNNING` ones that take bids, and `EXPIRED` ones that wait for settlement. `get` also returns closed auctions, with `phase` `CLOSED`. `forLoan` is a live lookup, not a history: the venue unlinks a loan from its auction when the last unit sells or the expired auction settles.
 
-An empty list, an `auction` of `null` and `AUCTION_NOT_FOUND` also answer a market with no venue and a venue that could not be read. Check `module` before treating any of them as proof that no auction exists.
+`list` covers the venues of every collateral token. `readFailed: true` means a venue or an auction could not be read, and `unreadTokens` names its token. An empty list and an `auction` of `null` also answer a market with no venue, so check `module` before treating either as proof that no auction exists.
+
+Each venue numbers its auctions from `1`. An ID that exists on several venues is refused with `AMBIGUOUS_AUCTION_ID`. Name the token then, as `get(marketId, auctionId, { tokenAddress })` or with `tokenAddress` in the input of `bid` and `settleExpired`.
 
 The price falls linearly from the seizure price times `auctionStartPremium` to that price times `auctionMinPremium`, across `auctionDuration`. The schedule is fixed when the auction opens, so later oracle updates do not move it. `currentPrice` reflects the moment of the request, and `phase` uses the API server's clock while the venue judges by the block timestamp.
 
@@ -107,7 +123,7 @@ if (auction.biddable) {
 
 With `bidder` set, the API refuses the auction's own borrower with `SELF_PURCHASE_NOT_ALLOWED` and a short balance with `INSUFFICIENT_BALANCE`. It refuses an auction past its end time with `AUCTION_EXPIRED`. The venue still reverts a bid when the market is paused, when the oracle price is stale, or when the end time passes between preparing and mining.
 
-A bid larger than the collateral left is clamped to what remains. The price only falls, so the amount paid is at or below the prepared `estimatedCost`, never above. The bid that buys the last unit closes the auction and settles the market's record in the same transaction. Only its result carries `auctionSettled: true`, with `debtCovered`, `shortfall`, `reserve` and any `surplus` for the borrower.
+A bid larger than the collateral left is clamped to what remains. The price only falls, so the amount paid is at or below the prepared `estimatedCost`, never above. The bid that buys the last unit closes the auction and settles the market's record in the same transaction. Only its result carries `auctionSettled: true`, with `debtCovered`, `shortfall`, `reserve` and any `surplus` for the borrower. The proceeds follow [the order every sale of a loan follows](/sdk/lending/liquidations#settle-a-two-step-liquidation).
 
 ## Settle an expired auction
 

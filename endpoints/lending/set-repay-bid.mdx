@@ -1,0 +1,305 @@
+---
+title: 'Set Repay Bid'
+api: 'POST /lending-external-securities-v2/api/liquidations/{marketId}/repay-bid'
+description: 'Post, renew or withdraw the sale recipient''s bid for collateral that borrowers sell to repay'
+---
+
+Builds the transactions that post the sale recipient's repay bid for one collateral token on the market's liquidation router, or withdraw it, and confirms them with `txHash`. The bid states the price, the budget, the end date and how old a price may be. A borrower who uses [Repay with Collateral](/endpoints/lending/repay-with-collateral) sells to the sale recipient at this bid, in one transaction and without asking first. Only the sale recipient can bid: the router refuses any other sender.
+
+The repay bid is separate from the bid for seized collateral, which [Set Sale Bid](/endpoints/lending/set-sale-bid) posts. Each collateral token has its own repay bid. Without `tokenAddress` the call bids for the market's first token.
+
+<Warning>
+  The borrower chooses the moment of the sale, so the sale recipient carries the risk of a price that has moved since it was published. Keep `maxPriceAge` short and the budget at what the wallet is meant to buy.
+</Warning>
+
+## What Ends a Bid
+
+- Every sale takes its price from the budget. At zero the bid stands and buys nothing until a new one is posted.
+- `validUntil` passes.
+- The router administrator names another sale recipient, which clears every repay bid.
+- The sale recipient withdraws it with `priceFactorBps: 0`. This also works for a token the desk no longer accepts.
+
+A new bid replaces the old one, budget included. While a bid runs, no sale takes place when the token's price is stale, halted or older than `maxPriceAge`. A token with a fixed price has no price age. Pausing the market does not stop these sales. [Set Repay Sales](/endpoints/lending/set-repay-sales) switches them off.
+
+## The Allowance Serves Both Kinds of Sale
+
+The router pays for repayments and for liquidations from the same allowance on the settlement token (stablecoin). The call therefore builds an approval that covers all repay budgets plus what is approved for liquidations today. It leaves the approval out when the allowance already reaches that sum, or when it is unlimited. Where the current allowance is not zero, an approval to zero comes first.
+
+The balance serves both as well. A budget the wallet cannot cover on top of liquidations can leave a liquidation without a buyer.
+
+## Path Parameters
+
+<ParamField path="marketId" type="string" required>The market's record ID, as `id` on [List Markets](/endpoints/lending/list-markets), not its contract address. See [Market IDs](/endpoints/lending/list-markets#market-ids).</ParamField>
+
+## Body Parameters
+
+<ParamField body="tokenAddress" type="string">
+  The collateral token the bid is for. Defaults to the market's first token. On the confirm call it is optional and must match the token of the transaction.
+</ParamField>
+
+<ParamField body="priceFactorBps" type="integer">
+  The bid as basis points of the oracle price: `9500` to `20000`, 95 to 200 percent. `0` withdraws the bid. It must also reach the market's sale floor, which is its `auctionMinPremium` held between 95 and 100 percent. Required when building calldata.
+</ParamField>
+
+<ParamField body="validUntil" type="integer">
+  Unix time in seconds the bid expires. Required for a bid above `0`, and more than 60 seconds ahead of now.
+</ParamField>
+
+<ParamField body="budget" type="string">
+  How much the sale recipient spends on this token under this bid, as a decimal string in the settlement token. Required for a bid above `0`, and greater than zero.
+</ParamField>
+
+<ParamField body="maxPriceAge" type="integer" default="600">
+  The oldest price the bid accepts, in seconds. At least `60`. The answer warns above 3600.
+</ParamField>
+
+<ParamField body="signerAddress" type="string">
+  The wallet you intend to sign with. A wallet other than the sale recipient is refused with `NOT_SALE_RECIPIENT`.
+</ParamField>
+
+<ParamField body="txHash" type="string">
+  Hash of the mined `setRepayBid` transaction. Send it to confirm; the bid is then read from the router's `RepayBidSet` event. Omit it to receive the calldata.
+</ParamField>
+
+On a withdrawal leave out `validUntil`, `budget` and `maxPriceAge`. A zero in one of them is refused with `VALIDATION_ERROR`. A withdrawal leaves the allowance as it is. To lower the allowance, use `allowance` on [Set Sale Bid](/endpoints/lending/set-sale-bid).
+
+## Response Fields
+
+The calldata response:
+
+<ResponseField name="data" type="object">
+  <Expandable>
+    <ResponseField name="action" type="string">`SIGN_TRANSACTIONS`.</ResponseField>
+    <ResponseField name="steps" type="array">Up to three transactions in order: an approve to zero where needed, the approve that covers both kinds of sale, then `setRepayBid` on the router. Each carries `transaction`, `functionName` and `description`.</ResponseField>
+    <ResponseField name="confirmStepIndex" type="integer">Index of the step to confirm, always the last.</ResponseField>
+    <ResponseField name="confirmWith" type="string">`setRepayBid`.</ResponseField>
+    <ResponseField name="confirmEndpoint" type="object">`{ endpoint, field, body }`: this route, `txHash` as the field, with the token already in `body`.</ResponseField>
+    <ResponseField name="signer" type="string">The sale recipient, which must sign every step.</ResponseField>
+    <ResponseField name="saleRecipient" type="string">The router's sale recipient, lowercased.</ResponseField>
+    <ResponseField name="routerAddress" type="string">The router, lowercased.</ResponseField>
+    <ResponseField name="collateralTokenAddress" type="string">The token the bid is for, with `collateralTokenSymbol` and `collateralDecimals`.</ResponseField>
+    <ResponseField name="settlementAsset" type="object">`{ address, symbol, decimals }`.</ResponseField>
+    <ResponseField name="bid" type="object">The bid as the transaction will set it: `priceFactorBps`, `priceFactorE18`, `validUntil`, `validUntilIso`, `set`, `live`, `expired`, `budget` (`{ amount, raw }`) and `maxPriceAge`.</ResponseField>
+    <ResponseField name="floor" type="object">`{ priceFactorBps, priceFactorE18 }`: the market's sale floor.</ResponseField>
+    <ResponseField name="funding" type="object">The money behind the bids once this one is in place, as on [Get Repay Sales](/endpoints/lending/get-repay-sales#response-fields). `allowance` and `balance` are what the wallet has today.</ResponseField>
+    <ResponseField name="notes" type="string[]">Sentences to show the signer.</ResponseField>
+    <ResponseField name="warnings" type="array">`{ code, message }` entries. See [Warnings](#warnings).</ResponseField>
+  </Expandable>
+</ResponseField>
+
+The confirmed response carries `txHash`, `signedBy`, `bidder`, `routerAddress`, the token fields and `settlementAsset`. `bid` is what the transaction set, `currentBid` what the router holds, and `funding` the money behind all bids. `currentBid` and `funding` are `null` when they could not be read. The bid is written to the audit log as `LENDING_REPAY_BID_SET`.
+
+## Warnings
+
+| `code` | When |
+|---|---|
+| `REPAY_SALES_OFF` | Repaying with collateral is switched off on the router, so the bid buys nothing until its administrator switches it on |
+| `BALANCE_SHORT` | The wallet holds less than all repay budgets together |
+| `LONG_PRICE_AGE` | `maxPriceAge` is above one hour |
+
+<RequestExample>
+```bash cURL
+curl -X POST "https://api.trusset.org/lending-external-securities-v2/api/liquidations/{marketId}/repay-bid" \
+  -H "X-API-Key: trusset_your_key_here" \
+  -H "Content-Type: application/json" \
+  -d '{"tokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f", "priceFactorBps": 9900, "validUntil": 1798761600, "budget": "250000", "maxPriceAge": 600}'
+```
+```typescript TypeScript
+const url = `https://api.trusset.org/lending-external-securities-v2/api/liquidations/${marketId}/repay-bid`;
+const headers = { 'X-API-Key': 'trusset_your_key_here', 'Content-Type': 'application/json' };
+const validUntil = Math.floor(Date.now() / 1000) + 7 * 24 * 3600;
+
+const res = await fetch(url, {
+  method: 'POST',
+  headers,
+  body: JSON.stringify({ tokenAddress, priceFactorBps: 9900, validUntil, budget: '250000' })
+});
+const { success, data, error } = await res.json();
+if (!success) throw new Error(`${error.code}: ${error.message}`);
+
+let bidHash = '';
+for (const step of data.steps) {
+  const tx = await saleRecipientWallet.sendTransaction(step.transaction);
+  await tx.wait();
+  bidHash = tx.hash;
+}
+await fetch(url, { method: 'POST', headers, body: JSON.stringify({ tokenAddress, txHash: bidHash }) });
+```
+</RequestExample>
+
+<ResponseExample>
+```json Calldata Response
+{
+  "success": true,
+  "data": {
+    "action": "SIGN_TRANSACTIONS",
+    "steps": [
+      {
+        "action": "SIGN_TRANSACTION",
+        "transaction": {
+          "to": "0xb2144117a024963bf7fbcaad980602c4857fd91a",
+          "data": "0x...",
+          "chainId": 11155111,
+          "value": "0"
+        },
+        "functionName": "approve",
+        "description": "Set the EURC approval of the liquidation router to zero first"
+      },
+      {
+        "action": "SIGN_TRANSACTION",
+        "transaction": {
+          "to": "0xb2144117a024963bf7fbcaad980602c4857fd91a",
+          "data": "0x...",
+          "chainId": 11155111,
+          "value": "0"
+        },
+        "functionName": "approve",
+        "description": "Approve the liquidation router for 650000 EURC. This covers all repay budgets and what is approved for liquidations today"
+      },
+      {
+        "action": "SIGN_TRANSACTION",
+        "transaction": {
+          "to": "0x067a3feea46649adad8e31c33b3a4d8774b8d8cf",
+          "data": "0x...",
+          "chainId": 11155111,
+          "value": "0"
+        },
+        "functionName": "setRepayBid",
+        "description": "Buy ACME from borrowers who repay, at 99 percent of the price, for up to 250000 EURC"
+      }
+    ],
+    "confirmStepIndex": 2,
+    "confirmWith": "setRepayBid",
+    "signer": "0x5a72e0b41d3f8c62079ae4b1d38f0c95261ba473",
+    "saleRecipient": "0x5a72e0b41d3f8c62079ae4b1d38f0c95261ba473",
+    "routerAddress": "0x067a3feea46649adad8e31c33b3a4d8774b8d8cf",
+    "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+    "collateralTokenSymbol": "ACME",
+    "collateralDecimals": 18,
+    "settlementAsset": {
+      "address": "0xb2144117a024963bf7fbcaad980602c4857fd91a",
+      "symbol": "EURC",
+      "decimals": 6
+    },
+    "bid": {
+      "priceFactorBps": 9900,
+      "priceFactorE18": "990000000000000000",
+      "validUntil": 1798761600,
+      "validUntilIso": "2027-01-01T00:00:00.000Z",
+      "set": true,
+      "live": true,
+      "expired": false,
+      "budget": { "amount": "250000.0", "raw": "250000000000" },
+      "maxPriceAge": 600
+    },
+    "floor": { "priceFactorBps": 9800, "priceFactorE18": "980000000000000000" },
+    "funding": {
+      "repayBudgets": { "amount": "250000.0", "raw": "250000000000" },
+      "liquidationAllowance": { "amount": "400000.0", "raw": "400000000000" },
+      "requiredAllowance": { "amount": "650000.0", "raw": "650000000000" },
+      "allowance": { "amount": "400000.0", "raw": "400000000000" },
+      "balance": { "amount": "700000.0", "raw": "700000000000" },
+      "balanceShort": { "amount": "0.0", "raw": "0" },
+      "approvalRequired": true,
+      "message": "One wallet pays for repayments and for liquidations. Keep 250000 EURC for repayments in it, plus what liquidations need."
+    },
+    "notes": [
+      "The wallet of the sale recipient buys the collateral of repayments and of liquidations.",
+      "One wallet pays for repayments and for liquidations. Keep 250000 EURC for repayments in it, plus what liquidations need."
+    ],
+    "warnings": [],
+    "confirmEndpoint": {
+      "endpoint": "POST /lending-external-securities-v2/api/liquidations/cmssh7p1k0001cghxq2m4v8rz/repay-bid",
+      "field": "txHash",
+      "body": { "txHash": null, "tokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f" }
+    }
+  }
+}
+```
+```json Confirmed Response
+{
+  "success": true,
+  "data": {
+    "txHash": "0x3e8c5a1f7b2d9046c8e1f5a3d7b0294e6c1a8f3d5b7e2094c6a1f8d3b5e7092c",
+    "signedBy": "0x5a72e0b41d3f8c62079ae4b1d38f0c95261ba473",
+    "bidder": "0x5a72e0b41d3f8c62079ae4b1d38f0c95261ba473",
+    "routerAddress": "0x067a3feea46649adad8e31c33b3a4d8774b8d8cf",
+    "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+    "collateralTokenSymbol": "ACME",
+    "collateralDecimals": 18,
+    "settlementAsset": {
+      "address": "0xb2144117a024963bf7fbcaad980602c4857fd91a",
+      "symbol": "EURC",
+      "decimals": 6
+    },
+    "bid": {
+      "priceFactorBps": 9900,
+      "priceFactorE18": "990000000000000000",
+      "validUntil": 1798761600,
+      "validUntilIso": "2027-01-01T00:00:00.000Z",
+      "set": true,
+      "live": true,
+      "expired": false,
+      "budget": { "amount": "250000.0", "raw": "250000000000" },
+      "maxPriceAge": 600
+    },
+    "currentBid": {
+      "priceFactorBps": 9900,
+      "priceFactorE18": "990000000000000000",
+      "validUntil": 1798761600,
+      "validUntilIso": "2027-01-01T00:00:00.000Z",
+      "set": true,
+      "live": true,
+      "expired": false,
+      "budget": { "amount": "250000.0", "raw": "250000000000" },
+      "maxPriceAge": 600
+    },
+    "funding": {
+      "repayBudgets": { "amount": "250000.0", "raw": "250000000000" },
+      "liquidationAllowance": { "amount": "400000.0", "raw": "400000000000" },
+      "requiredAllowance": { "amount": "650000.0", "raw": "650000000000" },
+      "allowance": { "amount": "650000.0", "raw": "650000000000" },
+      "balance": { "amount": "700000.0", "raw": "700000000000" },
+      "balanceShort": { "amount": "0.0", "raw": "0" },
+      "approvalRequired": false,
+      "message": "One wallet pays for repayments and for liquidations. Keep 250000 EURC for repayments in it, plus what liquidations need."
+    }
+  }
+}
+```
+```json Error - Below Floor
+{
+  "success": false,
+  "error": {
+    "code": "SALE_BID_BELOW_FLOOR",
+    "message": "The bid is below the lowest price this credit desk accepts. Bid at least 9800 basis points.",
+    "details": { "floorBps": 9800, "priceFactorBps": 9600 }
+  }
+}
+```
+</ResponseExample>
+
+## Error Codes
+
+| Code | HTTP | Cause |
+|---|---|---|
+| `VALIDATION_ERROR` | `400` | `priceFactorBps` is missing on the build call or outside `0` to `20000`, `budget` is zero, `maxPriceAge` is below `60`, an amount has too many decimal places, or an address, amount or hash is malformed |
+| `UNKNOWN_FIELD` | `400` | The body carries a field this route does not take. `details.unknownFields` names it |
+| `INVALID_SALE_BID` | `400` | `priceFactorBps` is between `1` and `9499`, or on a bid above `0` `validUntil` is missing or not more than 60 seconds ahead, or `budget` is missing |
+| `MISSING_MARKET_ID` | `400` | `marketId` is longer than 100 characters |
+| `NO_MARKET_ADDRESS` | `400` | The market has no on-chain address recorded |
+| `TX_NOT_VERIFIED` | `400` | The confirmed transaction posted no such repay bid on this market's router |
+| `NOT_SALE_RECIPIENT` | `403` | `signerAddress` is not the router's sale recipient. `details.saleRecipient` names it |
+| `COLLATERAL_NOT_LISTED` | `404` | `tokenAddress` is not a collateral token of this market. `details.tokenAddress` repeats it |
+| `MARKET_NOT_FOUND` | `404` | No market with this ID on your instance. See [Market IDs](/endpoints/lending/list-markets#market-ids) |
+| `SALE_RECIPIENT_NOT_SET` | `409` | The router has no sale recipient yet, so nobody can bid |
+| `DESK_NOT_SERVED` | `409` | The router does not serve this market |
+| `SALE_BID_BELOW_FLOOR` | `409` | The bid is below the market's sale floor. `details` carries `floorBps` and `priceFactorBps` |
+| `SALE_BID_UNCHANGED` | `409` | `priceFactorBps` is `0` and the sale recipient has no repay bid for the token |
+| `ROUTER_UPGRADE_REQUIRED` | `409` | The liquidation router runs an older version without repay bids. Its administrator upgrades it |
+| `INTERNAL_ERROR` | `500` | Unexpected failure. Retry, or contact support with the request ID |
+| `MARKET_STATE_UNAVAILABLE` | `503` | The settlement asset, the bids or the funds of the sale recipient could not be read. Nothing was built. Retry shortly |
+| `ROUTER_UNREADABLE` | `503` | The router could not be read. Retry shortly |
+| `ROUTER_UNRESOLVED` | `503` | The market's liquidation router could not be read. Retry shortly |
+
+Confirming with `txHash` can also return any [transaction verification error](/endpoints/introduction#confirm-a-transaction).

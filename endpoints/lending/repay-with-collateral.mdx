@@ -1,0 +1,280 @@
+---
+title: 'Repay with Collateral'
+api: 'POST /lending-external-securities-v2/api/positions/{marketId}/repay-with-collateral'
+description: 'Repay a loan by selling its collateral to the sale recipient in one transaction'
+---
+
+Builds the transaction in which a borrower sells the loan's own collateral to the lender's sale recipient and repays the loan with the proceeds, or confirms it with `txHash`. The sale runs at the sale recipient's standing repay bid, a price factor of the token's price. Interest is settled before principal. The proceeds above the debt go to the borrower, unless the loan [was liquidated before](#when-the-loan-was-liquidated-before). The borrower needs no settlement token (stablecoin) of its own and signs no approval.
+
+Only the wallet that opened the loan can sell. Repaying with collateral is off by default, see [Set Repay Sales](/endpoints/lending/set-repay-sales). Ask [Quote Repay with Collateral](/endpoints/lending/quote-repay-with-collateral) first: it sizes the sale and names what still blocks it.
+
+<Warning>
+  To close a loan, send `closing.collateralAmount` from the quote, and `closing.minProceeds` as `minProceeds`. Interest accrues until the sale, so an amount that only covers today's debt can leave a small part of the loan open. The loan then stays active and keeps accruing.
+</Warning>
+
+## Minimum proceeds
+
+The transaction carries a minimum, and the market refuses the sale when it would pay less. Set it in one of two ways:
+
+- `slippageBps` takes the minimum from the proceeds at the price read now. The default is `50`, which is 0.5 percent.
+- `minProceeds` sets it as an amount.
+
+A minimum above what the sale pays now is refused with `PROCEEDS_BELOW_MINIMUM` before anything is signed.
+
+## Steps to sign
+
+The borrower signs `steps` in order:
+
+1. `updatePriceWithSignature` on the token's oracle, only when you send a `signedPrice`. Send one when the quote answers `priceStep.required: true` and `priceStep.possible: true`.
+2. `repayWithCollateral` on the market.
+
+A sale that closes the loan returns the collateral that is left to the borrower in the same transaction, so no [Close Loan](/endpoints/lending/close-loan) call follows it. When the token refuses that return, the custody adapter holds the amount and `collateralRelease` says so before you sign. The borrower reclaims it with [Claim Escrowed Collateral](/endpoints/lending/claim-escrowed-collateral).
+
+When the settlement token refuses to pay the borrower, the market escrows the amount. The borrower reclaims it with [Claim Surplus](/endpoints/lending/claim-surplus), and the confirmation answers `surplusEscrowed: true`.
+
+## When the loan was liquidated before
+
+The surplus is the proceeds above the debt. When the loan was liquidated before, the surplus first pays what the pool, the insurance fund and the penalties of those seizures still lack. It is held while one of their sales is open. Held money pays penalties and open debt first and is not yet money of the borrower. When the sale pays more than the debt, the quote and the calldata response of such a loan carry the warning `LIQUIDATIONS_COME_FIRST`.
+
+The confirmation answers three amounts: `surplus` is everything above the debt, `surplusToBorrower` is what the borrower received, and `surplusHeld` is what the credit desk now holds for the loan. See [Surplus, shortfall and write-off](/endpoints/lending/introduction#surplus-shortfall-and-write-off).
+
+## Path Parameters
+
+<ParamField path="marketId" type="string" required>The market's record ID, as `id` on [List Markets](/endpoints/lending/list-markets), not its contract address. See [Market IDs](/endpoints/lending/list-markets#market-ids).</ParamField>
+
+## Body Parameters
+
+<ParamField body="loanId" type="integer" required>
+  On-chain loan ID. A positive integer, as a JSON number or a numeric string.
+</ParamField>
+
+<ParamField body="collateralAmount" type="string">
+  Collateral to sell, as a positive decimal string in token units. Required when building calldata.
+</ParamField>
+
+<ParamField body="userAddress" type="string">
+  The borrower's wallet, which signs every step. Required when building calldata. When confirming, a wallet other than the borrower is refused with `TX_NOT_VERIFIED`.
+</ParamField>
+
+<ParamField body="minProceeds" type="string">
+  The lowest proceeds the borrower accepts, as a decimal string in the settlement asset. Send it or `slippageBps`, not both.
+</ParamField>
+
+<ParamField body="slippageBps" type="integer">
+  How far the proceeds may fall before the sale is refused, in basis points: `0` to `1000`. Defaults to `50`.
+</ParamField>
+
+<ParamField body="signedPrice" type="object">
+  A price from [Sign Price](/endpoints/lending/sign-price) for the loan's token. It adds the price update as the first step. All four fields are required.
+  <Expandable>
+    <ParamField body="price" type="string">Price in base units, digits only.</ParamField>
+    <ParamField body="timestamp" type="integer">Signing timestamp.</ParamField>
+    <ParamField body="validUntil" type="integer">Signature expiry.</ParamField>
+    <ParamField body="signature" type="string">EIP-712 signature.</ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="txHash" type="string">
+  Hash of the mined `repayWithCollateral` transaction, not of the price update. Send it with `loanId` to confirm. Omit it to receive the calldata.
+</ParamField>
+
+## Response Fields
+
+The calldata response:
+
+<ResponseField name="data" type="object">
+  <Expandable>
+    <ResponseField name="action" type="string">`SIGN_TRANSACTIONS`.</ResponseField>
+    <ResponseField name="steps" type="array">One or two transactions in order, see [Steps to sign](#steps-to-sign). Each carries `transaction`, `functionName` and `description`.</ResponseField>
+    <ResponseField name="confirmStepIndex" type="integer">Index of the step to confirm, always the last.</ResponseField>
+    <ResponseField name="confirmWith" type="string">`repayWithCollateral`.</ResponseField>
+    <ResponseField name="signer" type="string">The borrower, which signs every step.</ResponseField>
+    <ResponseField name="confirmEndpoint" type="object">`{ endpoint, field, body }`: this route, `txHash` as the field.</ResponseField>
+    <ResponseField name="collateralRelease" type="object">Present when the sale closes the loan and the token would refuse to return the rest to the borrower. `willEscrow` is `true`, or `null` when that could not be checked. Carries `reason` and `message`.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+The calldata response also carries every field of [Quote Repay with Collateral](/endpoints/lending/quote-repay-with-collateral#response-fields), such as `proceeds`, `minProceeds`, `debtAfter`, `closesLoan` and `warnings`. The example below shortens them.
+
+The confirmed response:
+
+<ResponseField name="data" type="object">
+  <Expandable>
+    <ResponseField name="txHash" type="string">The confirmed transaction.</ResponseField>
+    <ResponseField name="loanId" type="string">The loan.</ResponseField>
+    <ResponseField name="positionId" type="string">The position record of the loan.</ResponseField>
+    <ResponseField name="collateralTokenAddress" type="string">The token that was sold, with `collateralTokenSymbol` and `collateralDecimals`.</ResponseField>
+    <ResponseField name="collateralSold" type="string">Collateral sold, in token units.</ResponseField>
+    <ResponseField name="proceeds" type="string">What the sale recipient paid, in the settlement asset.</ResponseField>
+    <ResponseField name="repaidAmount" type="string">Principal and interest the sale repaid, without the repayment fee.</ResponseField>
+    <ResponseField name="repayFee" type="string">The repayment fee. Absent when none was charged.</ResponseField>
+    <ResponseField name="surplus" type="string">The proceeds above the debt. `0.0` when there are none.</ResponseField>
+    <ResponseField name="surplusToBorrower" type="string">What the borrower received, paid out or escrowed. Less than `surplus` when earlier liquidations of the loan still lacked money, and more when money held for the loan was released with it.</ResponseField>
+    <ResponseField name="surplusHeld" type="string">What the credit desk holds for the loan after this sale, because the sale of an earlier liquidation is still open. It includes money held before. Absent when nothing is held.</ResponseField>
+    <ResponseField name="surplusEscrowed" type="boolean">`true` when the market escrows the borrower's amount because it could not be paid out. Reclaim it with [Claim Surplus](/endpoints/lending/claim-surplus).</ResponseField>
+    <ResponseField name="loanClosed" type="boolean">Whether the sale closed the loan.</ResponseField>
+    <ResponseField name="collateralReturned" type="string">Collateral returned to the borrower. Present when the sale closed the loan with collateral left.</ResponseField>
+    <ResponseField name="collateralReturnEscrowed" type="boolean">`true` when the custody adapter holds that return instead. Returned with `collateralReturned`.</ResponseField>
+    <ResponseField name="signedBy" type="string">The borrower's wallet, also in `payer`.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+The sale is recorded on [List Transactions](/endpoints/lending/list-transactions) as `REPAY_WITH_COLLATERAL` and sent as the `loan.repaid_with_collateral` [loan event](/endpoints/lending/loan-events).
+
+<RequestExample>
+```bash cURL
+curl -X POST "https://api.trusset.org/lending-external-securities-v2/api/positions/{marketId}/repay-with-collateral" \
+  -H "X-API-Key: trusset_your_key_here" \
+  -H "Content-Type: application/json" \
+  -d '{"loanId": 42, "collateralAmount": "100", "userAddress": "0xabc7f1093d5e26b804a1c3f78de025916b47c0d3"}'
+```
+```typescript TypeScript
+const base = `https://api.trusset.org/lending-external-securities-v2/api/positions/${marketId}/repay-with-collateral`;
+const headers = { 'X-API-Key': 'trusset_your_key_here', 'Content-Type': 'application/json' };
+const post = async (url: string, body: object) =>
+  (await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) })).json();
+
+const quote = await post(`${base}/quote`, { loanId: 42, full: true });
+if (!quote.data.open) throw new Error(`${quote.data.code}: ${quote.data.reason}`);
+
+const built = await post(base, {
+  loanId: 42,
+  collateralAmount: quote.data.closing.collateralAmount,
+  minProceeds: quote.data.closing.minProceeds.amount,
+  userAddress: borrowerWallet.address
+});
+if (!built.success) throw new Error(`${built.error.code}: ${built.error.message}`);
+
+let saleHash = '';
+for (const step of built.data.steps) {
+  const tx = await borrowerWallet.sendTransaction(step.transaction);
+  await tx.wait();
+  saleHash = tx.hash;
+}
+await post(base, { loanId: 42, txHash: saleHash });
+```
+</RequestExample>
+
+<ResponseExample>
+```json Calldata Response (shortened)
+{
+  "success": true,
+  "data": {
+    "action": "SIGN_TRANSACTIONS",
+    "steps": [
+      {
+        "action": "SIGN_TRANSACTION",
+        "transaction": {
+          "to": "0x70a0e25c7b768b87e658348b3b577678a173e038",
+          "data": "0x...",
+          "chainId": 11155111,
+          "value": "0"
+        },
+        "functionName": "repayWithCollateral",
+        "description": "Sell 100 ACME to the sale recipient and repay part of loan 42"
+      }
+    ],
+    "confirmStepIndex": 0,
+    "confirmWith": "repayWithCollateral",
+    "signer": "0xabc7f1093d5e26b804a1c3f78de025916b47c0d3",
+    "loanId": "42",
+    "open": true,
+    "collateralAmount": "100.0",
+    "proceeds": { "amount": "10377.18", "raw": "10377180000" },
+    "minProceeds": { "amount": "10325.2941", "raw": "10325294100" },
+    "slippageBps": 50,
+    "debtBefore": { "amount": "30125.4", "raw": "30125400000" },
+    "debtAfter": { "amount": "19748.22", "raw": "19748220000" },
+    "closesLoan": false,
+    "healthFactorAfter": "1.804658850265998657",
+    "warnings": [],
+    "confirmEndpoint": {
+      "endpoint": "POST /lending-external-securities-v2/api/positions/cmssh7p1k0001cghxq2m4v8rz/repay-with-collateral",
+      "field": "txHash",
+      "body": { "txHash": null, "loanId": 42 }
+    }
+  }
+}
+```
+```json Confirmed Response
+{
+  "success": true,
+  "data": {
+    "success": true,
+    "txHash": "0x6d2f8a1c4e7b9305d8c1f6a2e4b7093c5f1d8e6a2b4c7f90e3d5a8b1c6f24e79",
+    "loanId": "42",
+    "positionId": "cmv1k2p3q0004s2mfb7xw9r5t",
+    "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+    "collateralTokenSymbol": "ACME",
+    "collateralDecimals": 18,
+    "repaidAmount": "10377.18",
+    "signedBy": "0xabc7f1093d5e26b804a1c3f78de025916b47c0d3",
+    "payer": "0xabc7f1093d5e26b804a1c3f78de025916b47c0d3",
+    "loanClosed": false,
+    "collateralSold": "100.0",
+    "proceeds": "10377.18",
+    "surplus": "0.0",
+    "surplusToBorrower": "0.0",
+    "surplusEscrowed": false
+  }
+}
+```
+```json Error - Budget Exceeded
+{
+  "success": false,
+  "error": {
+    "code": "REPAY_BUDGET_EXCEEDED",
+    "message": "This sale costs 10377.18 EURC. The sale recipient has 5000 EURC left for repayments with ACME.",
+    "details": {
+      "gates": [
+        {
+          "gate": "BUDGET",
+          "open": false,
+          "code": "REPAY_BUDGET_EXCEEDED",
+          "reason": "This sale costs 10377.18 EURC. The sale recipient has 5000 EURC left for repayments with ACME."
+        }
+      ],
+      "priceStep": { "required": false, "possible": null, "reason": null }
+    }
+  }
+}
+```
+</ResponseExample>
+
+## Error Codes
+
+A closed sale is refused with its code from [Why a quote is closed](/endpoints/lending/quote-repay-with-collateral#why-a-quote-is-closed), always `409`. `details.gates` lists every closed check and `details.priceStep` says whether a signed price opens the sale. The other codes:
+
+| Code | HTTP | Cause |
+|---|---|---|
+| `VALIDATION_ERROR` | `400` | `collateralAmount` is missing on the build call or has too many decimal places, both `minProceeds` and `slippageBps` were sent, `slippageBps` is outside `0` to `1000`, or a field is malformed. `details` names the field |
+| `UNKNOWN_FIELD` | `400` | The body carries a field this route does not take. `details.unknownFields` names it |
+| `BORROWER_ADDRESS_REQUIRED` | `400` | `userAddress` was not sent on the build call |
+| `MISSING_MARKET_ID` | `400` | `marketId` is longer than 100 characters |
+| `NO_MARKET_ADDRESS` | `400` | The market has no on-chain address recorded |
+| `COLLATERAL_GRANULARITY_MISMATCH` | `400` | The token moves only in multiples of `details.granularity` and `collateralAmount` is not one |
+| `LOAN_NOT_ACTIVE` | `400` | The loan is closed |
+| `INVALID_SIGNED_PRICE` | `400` | The `signedPrice` is malformed, expired, dated in the future or older than the oracle's price age window, or its signer is not authorized on the token's oracle. Sign a fresh quote with [Sign Price](/endpoints/lending/sign-price) |
+| `PRICE_DEVIATION_TOO_LARGE` | `400` | The `signedPrice` moves further from the oracle's current price than its `maxDeviationBps` allows |
+| `PRICE_WINDOW_DEVIATION_TOO_LARGE` | `400` | The `signedPrice` falls outside the band the oracle accepts within its current one-hour window |
+| `TX_WRONG_TARGET` | `400` | The confirmed transaction did not repay a loan of this market with collateral |
+| `TX_NOT_VERIFIED` | `400` | The confirmed transaction repaid another loan, sold no collateral of this loan, or the loan belongs to another wallet than `userAddress` |
+| `NOT_LOAN_BORROWER` | `403` | `userAddress` did not open the loan. `details.borrower` names the wallet that did |
+| `MARKET_NOT_FOUND` | `404` | No market with this ID on your instance. See [Market IDs](/endpoints/lending/list-markets#market-ids) |
+| `LOAN_NOT_FOUND` | `404` | No loan with that ID exists on this market |
+| `PROCEEDS_BELOW_MINIMUM` | `409` | The sale pays less than the minimum. `details` carries `proceeds` and `minProceeds` |
+| `DESK_UPGRADE_REQUIRED` | `409` | The market runs an older version without this repayment. Its admin upgrades it with [Upgrade Market](/endpoints/lending/upgrade-market) |
+| `ROUTER_UPGRADE_REQUIRED` | `409` | The liquidation router runs an older version without this repayment. Its administrator upgrades it |
+| `TX_WOULD_REVERT` | `409` | The transaction would fail right now, so nothing was built. Ask for a new quote |
+| `SIGNED_PRICE_OUTDATED` | `409` | The `signedPrice` is not dated after the price the oracle already holds. Sign a fresh quote |
+| `PRICE_HALTED` | `409` | A guardian halt runs on the token's oracle |
+| `EXTERNAL_FEED_ACTIVE` | `409` | A `signedPrice` was sent for a token priced by an external feed. Retry without it |
+| `FIXED_PRICE_ACTIVE` | `409` | A `signedPrice` was sent for a token with a fixed price. Retry without it |
+| `INTERNAL_ERROR` | `500` | Unexpected failure. Retry, or contact support with the request ID |
+| `LOAN_STATE_UNAVAILABLE` | `503` | The loan could not be read. Retry shortly |
+| `MARKET_STATE_UNAVAILABLE` | `503` | The market, the price or the token could not be read. Nothing was built. Retry shortly |
+| `PRICE_STATE_UNAVAILABLE` | `503` | The oracle could not be read to check the `signedPrice`. Retry shortly |
+| `ROUTER_UNREADABLE` | `503` | The router could not be read. Retry shortly |
+| `ROUTER_UNRESOLVED` | `503` | The market's liquidation router could not be read. Retry shortly |
+
+Confirming with `txHash` can also return any [transaction verification error](/endpoints/introduction#confirm-a-transaction).

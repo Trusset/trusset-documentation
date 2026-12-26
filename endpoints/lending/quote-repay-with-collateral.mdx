@@ -1,0 +1,377 @@
+---
+title: 'Quote Repay with Collateral'
+api: 'POST /lending-external-securities-v2/api/positions/{marketId}/repay-with-collateral/quote'
+description: 'What a borrower gets for selling collateral to repay a loan, and what still blocks the sale'
+---
+
+Prices a repayment that the borrower pays with the loan's own collateral. The borrower sells collateral to the lender's sale recipient at the standing repay bid. The proceeds repay the loan in the same transaction. The proceeds above the debt go to the borrower, unless the loan [was liquidated before](/endpoints/lending/repay-with-collateral#when-the-loan-was-liquidated-before). The quote signs nothing and changes nothing. [Repay with Collateral](/endpoints/lending/repay-with-collateral) builds the transaction.
+
+Repaying with collateral is off by default. A quote is open only when all of this is in place:
+
+- The router administrator has switched it on with [Set Repay Sales](/endpoints/lending/set-repay-sales).
+- The sale recipient has a repay bid for the loan's collateral token, posted with [Set Repay Bid](/endpoints/lending/set-repay-bid). Budget, allowance and balance cover the sale.
+- The token has a price that is no older than the bid accepts.
+- The token lets the borrower sell, the router pass on and the sale recipient receive.
+
+A closed quote still answers `200`, with `open: false`, the first reason in `code` and `reason`, and every check in `gates`. See [Why a quote is closed](#why-a-quote-is-closed).
+
+The sale is not a liquidation. It carries no liquidation charge, and any loan that is not in an auction can use it, also while the credit desk is paused.
+
+## Choose the size
+
+Send exactly one of three:
+
+- `collateralAmount` sells that many tokens.
+- `repayAmount` sells the smallest number of tokens whose proceeds reach that amount. An amount that covers the whole debt is quoted like `full`.
+- `full: true` sells enough to close the loan. It covers the interest of the next hour, so the loan also closes when the borrower signs a little later.
+
+`closing` reports the amount that closes the loan on every quote, whatever you asked for.
+
+On a credit desk with several collateral tokens the quote always uses the token of the loan, its price and its bid. No token is sent.
+
+## Path Parameters
+
+<ParamField path="marketId" type="string" required>The market's record ID, as `id` on [List Markets](/endpoints/lending/list-markets), not its contract address. See [Market IDs](/endpoints/lending/list-markets#market-ids).</ParamField>
+
+## Body Parameters
+
+<ParamField body="loanId" type="integer" required>
+  On-chain loan ID. A positive integer, as a JSON number or a numeric string.
+</ParamField>
+
+<ParamField body="collateralAmount" type="string">
+  Collateral to sell, as a positive decimal string in token units. It must be a multiple of the token's granularity where the token has one.
+</ParamField>
+
+<ParamField body="repayAmount" type="string">
+  Amount to repay, as a positive decimal string in the settlement token (stablecoin).
+</ParamField>
+
+<ParamField body="full" type="boolean">
+  `true` quotes the sale that closes the loan.
+</ParamField>
+
+<ParamField body="slippageBps" type="integer">
+  How far the proceeds may fall before the sale is refused, in basis points: `0` to `1000`. Defaults to `50`, which is 0.5 percent. It sets `minProceeds`.
+</ParamField>
+
+<ParamField body="signedPrice" type="object">
+  A price from [Sign Price](/endpoints/lending/sign-price) for the loan's token. The quote then uses this price in place of the one on chain. Send it when `priceStep.required` is `true` and `priceStep.possible` is `true`. All four fields are required.
+  <Expandable>
+    <ParamField body="price" type="string">Price in base units, digits only.</ParamField>
+    <ParamField body="timestamp" type="integer">Signing timestamp.</ParamField>
+    <ParamField body="validUntil" type="integer">Signature expiry.</ParamField>
+    <ParamField body="signature" type="string">EIP-712 signature.</ParamField>
+  </Expandable>
+</ParamField>
+
+## Response Fields
+
+An amount written as `{ amount, raw }` carries the decimal string and the base units. It is `null` when the sale has no price yet.
+
+<ResponseField name="data" type="object">
+  <Expandable>
+    <ResponseField name="marketId" type="string">The market's record ID.</ResponseField>
+    <ResponseField name="marketAddress" type="string">The market, lowercased.</ResponseField>
+    <ResponseField name="loanId" type="string">The loan.</ResponseField>
+    <ResponseField name="borrower" type="string">The wallet that opened the loan. Only this wallet can sell.</ResponseField>
+    <ResponseField name="routerAddress" type="string">The market's liquidation router, which runs the sale.</ResponseField>
+    <ResponseField name="saleRecipient" type="string">The wallet that buys the collateral.</ResponseField>
+    <ResponseField name="collateralTokenAddress" type="string">The loan's collateral token, with `collateralTokenSymbol` and `collateralDecimals`.</ResponseField>
+    <ResponseField name="settlementAsset" type="object">`{ address, symbol, decimals }` of the asset the sale is paid in.</ResponseField>
+    <ResponseField name="supported" type="object">`{ desk, router }`: whether the market and its router carry this repayment.</ResponseField>
+    <ResponseField name="open" type="boolean">`true` when the sale would go through right now.</ResponseField>
+    <ResponseField name="code" type="string">The first reason the sale is closed, or `null`. See [Why a quote is closed](#why-a-quote-is-closed).</ResponseField>
+    <ResponseField name="reason" type="string">The same in words, or `null`.</ResponseField>
+    <ResponseField name="gates" type="array">Every check in order: `{ gate, open }`, with `code` and `reason` when `open` is not `true`. `open` is `null` on a check that needs a price the sale does not have yet.</ResponseField>
+    <ResponseField name="requested" type="string">`COLLATERAL_AMOUNT`, `REPAY_AMOUNT` or `FULL`.</ResponseField>
+    <ResponseField name="collateralAmount" type="string">Collateral the sale takes, in token units, with `collateralAmountRaw` in base units. `null` when no bid or price sizes it.</ResponseField>
+    <ResponseField name="price" type="object">
+      The token price the sale uses, in the settlement asset.
+      <Expandable>
+        <ResponseField name="amount" type="string">Price per token, with `raw` in base units.</ResponseField>
+        <ResponseField name="updatedAt" type="string">When the price was set, with `ageSeconds`.</ResponseField>
+        <ResponseField name="stale" type="boolean">Whether the oracle counts the price as out of date.</ResponseField>
+        <ResponseField name="fixed" type="boolean">Whether the market has a fixed price. A fixed price has no age limit.</ResponseField>
+        <ResponseField name="halted" type="boolean">Whether a guardian halted price updates.</ResponseField>
+        <ResponseField name="source" type="string">`SIGNED`, `ORACLE` for an external feed, or `FIXED`.</ResponseField>
+        <ResponseField name="signed" type="boolean">`true` when the quote uses the `signedPrice` you sent.</ResponseField>
+        <ResponseField name="usableUntil" type="string">When the price becomes older than the bid accepts. `null` for a fixed price.</ResponseField>
+      </Expandable>
+    </ResponseField>
+    <ResponseField name="bid" type="object">The repay bid for this token: `priceFactorBps`, `priceFactorE18`, `validUntil`, `validUntilIso`, `set`, `live`, `expired`, `budget` (`{ amount, raw }`) and `maxPriceAge` in seconds.</ResponseField>
+    <ResponseField name="floor" type="object">`{ priceFactorBps, priceFactorE18 }`: the lowest bid the market accepts.</ResponseField>
+    <ResponseField name="proceeds" type="object">What the sale recipient pays: amount times price times bid, rounded up in the borrower's favour.</ResponseField>
+    <ResponseField name="minProceeds" type="object">The proceeds less `slippageBps`. The sale is refused below it.</ResponseField>
+    <ResponseField name="slippageBps" type="integer">The tolerance used.</ResponseField>
+    <ResponseField name="repaid" type="object">The part of the proceeds that goes to the loan, repayment fee included.</ResponseField>
+    <ResponseField name="repayFee" type="object">The repayment fee inside `repaid`.</ResponseField>
+    <ResponseField name="interestPaid" type="object">Interest settled, always before principal.</ResponseField>
+    <ResponseField name="principalPaid" type="object">Principal settled.</ResponseField>
+    <ResponseField name="surplus" type="object">The proceeds above the debt. When the loan was liquidated before, they first pay what the pool, the insurance fund and the penalties of those seizures still lack, and are held while one of their sales is open. The rest goes to the borrower.</ResponseField>
+    <ResponseField name="debtBefore" type="object">Principal and interest owed now.</ResponseField>
+    <ResponseField name="debtAfter" type="object">Debt left after the sale.</ResponseField>
+    <ResponseField name="closesLoan" type="boolean">Whether the sale closes the loan at the debt read now.</ResponseField>
+    <ResponseField name="healthFactorAfter" type="string">Health factor of the loan after the sale. `null` when the sale closes it.</ResponseField>
+    <ResponseField name="collateralBefore" type="object">Collateral the loan holds.</ResponseField>
+    <ResponseField name="collateralLeft" type="object">Collateral left after the sale. `null` when the loan does not hold enough.</ResponseField>
+    <ResponseField name="closing" type="object">
+      What closing this loan takes.
+      <Expandable>
+        <ResponseField name="collateralAmount" type="string">Collateral that closes the loan within `windowSeconds`, with `collateralAmountRaw`.</ResponseField>
+        <ResponseField name="smallestNow" type="object">Collateral that closes it at the debt read now.</ResponseField>
+        <ResponseField name="minProceeds" type="object">Proceeds that close it within the window. Send this as `minProceeds` to sell only if the loan closes.</ResponseField>
+        <ResponseField name="addedInterest" type="object">Interest the window adds.</ResponseField>
+        <ResponseField name="windowSeconds" type="integer">`3600`.</ResponseField>
+        <ResponseField name="possible" type="boolean">Whether the loan holds that much collateral. `null` without a bid or price.</ResponseField>
+      </Expandable>
+    </ResponseField>
+    <ResponseField name="priceStep" type="object">`{ required, possible, reason }`. See [When the price is too old](#when-the-price-is-too-old). A quote on a `signedPrice` carries `included: true`.</ResponseField>
+    <ResponseField name="warnings" type="array">`{ code, message }` entries: `PRICE_EXPIRES_SOON` when the price stays usable for less than 60 seconds, `MAY_NOT_CLOSE` when interest or a lower price can leave a small part of the loan open, and `LIQUIDATIONS_COME_FIRST` when the loan was liquidated before and the sale pays more than the debt.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+## Why a quote is closed
+
+`gates` lists the checks in this order. The first closed one gives `code` and `reason`.
+
+| `gate` | `code` | The sale is closed because | Who can open it |
+|---|---|---|---|
+| `NO_AUCTION` | `LOAN_IN_AUCTION` | An auction runs for the loan's collateral | Nobody until the auction ends |
+| `HAS_DEBT` | `LOAN_HAS_NO_DEBT` | The loan has no debt left | The borrower, with [Close Loan](/endpoints/lending/close-loan) |
+| `COLLATERAL` | `INSUFFICIENT_COLLATERAL` | The loan holds less collateral than the sale takes | The borrower, with a smaller sale |
+| `HEALTH` | `WOULD_BREACH_HEALTH_FACTOR` | The loan stays open and would hold too little collateral after the sale | The borrower, with another amount or a sale that closes the loan |
+| `DESK_SERVED` | `DESK_NOT_SERVED` | The router does not serve this market | Router administrator |
+| `SWITCH` | `REPAY_SALES_OFF` | Repaying with collateral is switched off | Router administrator, with [Set Repay Sales](/endpoints/lending/set-repay-sales) |
+| `BID` | `NO_REPAY_BID` | The sale recipient has no repay bid for this token | Sale recipient, with [Set Repay Bid](/endpoints/lending/set-repay-bid) |
+| `BID_VALID` | `NO_REPAY_BID` | The bid has expired | Sale recipient |
+| `SEPARATE_BUYER` | `SELF_PURCHASE` | The borrower is the sale recipient | Nobody |
+| `FLOOR` | `BID_BELOW_FLOOR` | The bid is below the lowest price the market accepts | Sale recipient |
+| `PRICE_FRESH` | `PRICE_STALE` | The token price is out of date | See [When the price is too old](#when-the-price-is-too-old) |
+| `PRICE_FRESH` | `PRICE_HALTED` | A guardian halted price updates | Guardian, or the end of the halt |
+| `PRICE_AGE` | `PRICE_TOO_OLD` | The price is older than the bid's `maxPriceAge` | See [When the price is too old](#when-the-price-is-too-old) |
+| `BUDGET` | `REPAY_BUDGET_EXCEEDED` | The sale costs more than the bid's remaining budget | Sale recipient, or the borrower with a smaller sale |
+| `ALLOWANCE` | `ALLOWANCE_SHORT` | The sale recipient has not approved enough for the router | Sale recipient |
+| `BALANCE` | `BALANCE_SHORT` | The sale recipient does not hold enough | Sale recipient |
+| `TOKEN_RUNNING` | `DELIVERY_REFUSED` | Transfers of the token are paused | Token issuer |
+| `ROUTER_ADMITTED` | `LIQUIDATION_ROUTER_NOT_ADMITTED` | The token does not admit the liquidation router | Token issuer |
+| `RECIPIENT_ADMITTED` | `DELIVERY_REFUSED` | The token does not let the sale recipient receive the collateral | Token issuer |
+| `BORROWER_ADMITTED` | `HOLDER_NOT_ADMITTED` | The borrower is frozen on the token, or the token does not let it sell | Token issuer |
+
+Two codes come without a closed gate. `PRICE_MOVED` means the price changed while the quote was read, so ask again. `TX_WOULD_REVERT` means the router refuses the sale for a reason the checks do not name, so ask again shortly.
+
+An older market answers `open: false` with `DESK_UPGRADE_REQUIRED` until its admin runs [Upgrade Market](/endpoints/lending/upgrade-market). An older router answers `ROUTER_UPGRADE_REQUIRED` until its administrator upgrades it. Both answers are short: `gates` holds the single entry `DESK_VERSION` or `ROUTER_VERSION`, and no amount is quoted.
+
+## When the price is too old
+
+A repay bid names the oldest price it accepts, 10 minutes by default. `priceStep.required` is `true` when the price on chain is older than that or stale.
+
+- `possible: true`: sign a price with [Sign Price](/endpoints/lending/sign-price) and send it as `signedPrice`. Ask for the quote again with it. The price update is then the first transaction the borrower signs.
+- `possible: false`: the token is priced by an external feed, or a guardian halted price updates. Wait for the next update or the end of the halt.
+
+<RequestExample>
+```bash cURL
+curl -X POST "https://api.trusset.org/lending-external-securities-v2/api/positions/{marketId}/repay-with-collateral/quote" \
+  -H "X-API-Key: trusset_your_key_here" \
+  -H "Content-Type: application/json" \
+  -d '{"loanId": 42, "collateralAmount": "100"}'
+```
+```typescript TypeScript
+const res = await fetch(
+  `https://api.trusset.org/lending-external-securities-v2/api/positions/${marketId}/repay-with-collateral/quote`,
+  {
+    method: 'POST',
+    headers: { 'X-API-Key': 'trusset_your_key_here', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ loanId: 42, collateralAmount: '100' })
+  }
+);
+const { data } = await res.json();
+if (!data.open) {
+  console.warn(`${data.code}: ${data.reason}`);
+}
+```
+</RequestExample>
+
+<ResponseExample>
+```json Response
+{
+  "success": true,
+  "data": {
+    "marketId": "cmssh7p1k0001cghxq2m4v8rz",
+    "marketAddress": "0x70a0e25c7b768b87e658348b3b577678a173e038",
+    "loanId": "42",
+    "borrower": "0xabc7f1093d5e26b804a1c3f78de025916b47c0d3",
+    "routerAddress": "0x067a3feea46649adad8e31c33b3a4d8774b8d8cf",
+    "saleRecipient": "0x5a72e0b41d3f8c62079ae4b1d38f0c95261ba473",
+    "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+    "collateralTokenSymbol": "ACME",
+    "collateralDecimals": 18,
+    "settlementAsset": {
+      "address": "0xb2144117a024963bf7fbcaad980602c4857fd91a",
+      "symbol": "EURC",
+      "decimals": 6
+    },
+    "supported": { "desk": true, "router": true },
+    "open": true,
+    "code": null,
+    "reason": null,
+    "gates": [
+      { "gate": "NO_AUCTION", "open": true },
+      { "gate": "HAS_DEBT", "open": true },
+      { "gate": "COLLATERAL", "open": true },
+      { "gate": "HEALTH", "open": true },
+      { "gate": "DESK_SERVED", "open": true },
+      { "gate": "SWITCH", "open": true },
+      { "gate": "BID", "open": true },
+      { "gate": "BID_VALID", "open": true },
+      { "gate": "SEPARATE_BUYER", "open": true },
+      { "gate": "FLOOR", "open": true },
+      { "gate": "PRICE_FRESH", "open": true },
+      { "gate": "PRICE_AGE", "open": true },
+      { "gate": "BUDGET", "open": true },
+      { "gate": "ALLOWANCE", "open": true },
+      { "gate": "BALANCE", "open": true },
+      { "gate": "TOKEN_RUNNING", "open": true },
+      { "gate": "ROUTER_ADMITTED", "open": true },
+      { "gate": "RECIPIENT_ADMITTED", "open": true },
+      { "gate": "BORROWER_ADMITTED", "open": true }
+    ],
+    "requested": "COLLATERAL_AMOUNT",
+    "collateralAmount": "100.0",
+    "collateralAmountRaw": "100000000000000000000",
+    "price": {
+      "amount": "104.82",
+      "raw": "104820000",
+      "updatedAt": "2026-12-20T09:58:00.000Z",
+      "ageSeconds": 120,
+      "stale": false,
+      "fixed": false,
+      "halted": false,
+      "source": "SIGNED",
+      "signed": false,
+      "usableUntil": "2026-12-20T10:08:00.000Z"
+    },
+    "bid": {
+      "priceFactorBps": 9900,
+      "priceFactorE18": "990000000000000000",
+      "validUntil": 1798761600,
+      "validUntilIso": "2027-01-01T00:00:00.000Z",
+      "set": true,
+      "live": true,
+      "expired": false,
+      "budget": { "amount": "250000.0", "raw": "250000000000" },
+      "maxPriceAge": 600
+    },
+    "floor": { "priceFactorBps": 9800, "priceFactorE18": "980000000000000000" },
+    "proceeds": { "amount": "10377.18", "raw": "10377180000" },
+    "minProceeds": { "amount": "10325.2941", "raw": "10325294100" },
+    "slippageBps": 50,
+    "repaid": { "amount": "10377.18", "raw": "10377180000" },
+    "repayFee": { "amount": "0.0", "raw": "0" },
+    "interestPaid": { "amount": "125.4", "raw": "125400000" },
+    "principalPaid": { "amount": "10251.78", "raw": "10251780000" },
+    "surplus": { "amount": "0.0", "raw": "0" },
+    "debtBefore": { "amount": "30125.4", "raw": "30125400000" },
+    "debtAfter": { "amount": "19748.22", "raw": "19748220000" },
+    "closesLoan": false,
+    "healthFactorAfter": "1.804658850265998657",
+    "collateralBefore": { "amount": "500.0", "raw": "500000000000000000000" },
+    "collateralLeft": { "amount": "400.0", "raw": "400000000000000000000" },
+    "closing": {
+      "collateralAmount": "290.30601841733495998",
+      "collateralAmountRaw": "290306018417334959980",
+      "smallestNow": { "amount": "290.304302315272549961", "raw": "290304302315272549961" },
+      "minProceeds": { "amount": "30125.578083", "raw": "30125578083" },
+      "addedInterest": { "amount": "0.178083", "raw": "178083" },
+      "windowSeconds": 3600,
+      "possible": true
+    },
+    "priceStep": { "required": false, "possible": null, "reason": null },
+    "warnings": []
+  }
+}
+```
+```json Response - Price Too Old (shortened)
+{
+  "success": true,
+  "data": {
+    "marketId": "cmssh7p1k0001cghxq2m4v8rz",
+    "loanId": "42",
+    "open": false,
+    "code": "PRICE_TOO_OLD",
+    "reason": "The ACME price is 3 hours old. The sale recipient accepts at most 10 minutes.",
+    "gates": [
+      { "gate": "PRICE_FRESH", "open": true },
+      {
+        "gate": "PRICE_AGE",
+        "open": false,
+        "code": "PRICE_TOO_OLD",
+        "reason": "The ACME price is 3 hours old. The sale recipient accepts at most 10 minutes."
+      }
+    ],
+    "priceStep": {
+      "required": true,
+      "possible": true,
+      "reason": "Sign a new ACME price and send it as signedPrice. The price update is then the first transaction to sign."
+    }
+  }
+}
+```
+```json Response - Older Market
+{
+  "success": true,
+  "data": {
+    "marketId": "cmuvtwr29002ds2mft47ye2yl",
+    "marketAddress": "0x5b1f0c8e2a7d93e46b1c8f2a9d04e7a3c6b15f21",
+    "loanId": "7",
+    "routerAddress": "0x9d4e2a1c7b3f06e58a1d4c7b2e9f03a6d5c8b1e4",
+    "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+    "collateralTokenSymbol": "ACME",
+    "collateralDecimals": 18,
+    "settlementAsset": {
+      "address": "0xb2144117a024963bf7fbcaad980602c4857fd91a",
+      "symbol": "EURC",
+      "decimals": 6
+    },
+    "supported": { "desk": false, "router": true },
+    "open": false,
+    "code": "DESK_UPGRADE_REQUIRED",
+    "reason": "This credit desk runs an earlier version. Upgrade it to repay loans with collateral.",
+    "gates": [
+      {
+        "gate": "DESK_VERSION",
+        "open": false,
+        "code": "DESK_UPGRADE_REQUIRED",
+        "reason": "This credit desk runs an earlier version. Upgrade it to repay loans with collateral."
+      }
+    ]
+  }
+}
+```
+</ResponseExample>
+
+## Error Codes
+
+| Code | HTTP | Cause |
+|---|---|---|
+| `VALIDATION_ERROR` | `400` | Not exactly one of `collateralAmount`, `repayAmount` and `full: true` was sent, an amount has too many decimal places, `slippageBps` is outside `0` to `1000`, or a field is malformed. `details` names the field |
+| `UNKNOWN_FIELD` | `400` | The body carries a field this route does not take. `details.unknownFields` names it |
+| `MISSING_MARKET_ID` | `400` | `marketId` is longer than 100 characters |
+| `NO_MARKET_ADDRESS` | `400` | The market has no on-chain address recorded |
+| `COLLATERAL_GRANULARITY_MISMATCH` | `400` | The token moves only in multiples of `details.granularity` and `collateralAmount` is not one |
+| `LOAN_NOT_ACTIVE` | `400` | The loan is closed |
+| `INVALID_SIGNED_PRICE` | `400` | The `signedPrice` is malformed, expired, dated in the future or older than the oracle's price age window, or its signer is not authorized on the token's oracle. Sign a fresh quote with [Sign Price](/endpoints/lending/sign-price) |
+| `PRICE_DEVIATION_TOO_LARGE` | `400` | The `signedPrice` moves further from the oracle's current price than its `maxDeviationBps` allows |
+| `PRICE_WINDOW_DEVIATION_TOO_LARGE` | `400` | The `signedPrice` falls outside the band the oracle accepts within its current one-hour window |
+| `MARKET_NOT_FOUND` | `404` | No market with this ID on your instance. See [Market IDs](/endpoints/lending/list-markets#market-ids) |
+| `LOAN_NOT_FOUND` | `404` | No loan with that ID exists on this market |
+| `SIGNED_PRICE_OUTDATED` | `409` | The `signedPrice` is not dated after the price the oracle already holds. Sign a fresh quote |
+| `PRICE_HALTED` | `409` | A `signedPrice` was sent while a guardian halt runs on the token's oracle |
+| `EXTERNAL_FEED_ACTIVE` | `409` | A `signedPrice` was sent for a token priced by an external feed. Retry without it |
+| `FIXED_PRICE_ACTIVE` | `409` | A `signedPrice` was sent for a token with a fixed price. Retry without it |
+| `INTERNAL_ERROR` | `500` | Unexpected failure. Retry, or contact support with the request ID |
+| `LOAN_STATE_UNAVAILABLE` | `503` | The loan could not be read. Retry shortly |
+| `MARKET_STATE_UNAVAILABLE` | `503` | The market, the price or the token could not be read. Retry shortly |
+| `PRICE_STATE_UNAVAILABLE` | `503` | The oracle could not be read to check the `signedPrice`. Retry shortly |
+| `ROUTER_UNREADABLE` | `503` | The router could not be read. Retry shortly |
+| `ROUTER_UNRESOLVED` | `503` | The market's liquidation router could not be read. Retry shortly |

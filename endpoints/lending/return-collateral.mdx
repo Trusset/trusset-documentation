@@ -1,0 +1,151 @@
+---
+title: 'Return Collateral to Borrower'
+api: 'POST /lending-external-securities-v2/api/liquidations/return-collateral/{liquidationId}'
+description: 'Send seized collateral from the liquidation router back to the borrower'
+---
+
+Moves seized collateral that is still on the liquidation router back to the wallet that opened the loan. Use it in a workout, or for a remainder that cannot be sold. The router's `DEFAULT_ADMIN_ROLE` signs.
+
+<Warning>
+  The debt does not change. The seizure discharged it, and the record still waits for its settlement. Collateral that went back to the borrower brings no proceeds, so what the sale of the rest does not cover becomes a shortfall for the insurance fund and the pool. The transfer cannot be reversed.
+</Warning>
+
+The recipient is the borrower the router recorded at the seizure. It cannot be chosen. The collateral token applies its own transfer rules, so a borrower the token does not admit cannot receive the collateral.
+
+A record from which everything was returned has nothing to settle with. The router refuses a settlement at zero in this state, and [Handle Liquidation Timeout](/endpoints/lending/handle-timeout) closes the record after 7 days.
+
+## Path Parameters
+
+<ParamField path="liquidationId" type="string" required>
+  Liquidation ID on the market's router.
+</ParamField>
+
+## Body Parameters
+
+<ParamField body="amount" type="string" required>
+  Collateral to return, as a positive decimal string in token units. It is not checked against the router before you sign. An amount above `onChainData.collateralRemaining` on [Get Pending Liquidations](/endpoints/lending/get-pending-liquidations) reverts on chain. The confirm call must carry it too.
+</ParamField>
+
+<ParamField body="marketId" type="string">
+  Names the market whose liquidation you mean. Every market runs its own liquidation router and IDs restart at `1` on each of them. Supply this when the ID exists on several markets of your instance, otherwise the call is refused with `AMBIGUOUS_LIQUIDATION_ID`. Also accepted as a query parameter.
+</ParamField>
+
+<ParamField body="signerAddress" type="string">
+  The wallet that will sign. Send it on every build. Omit it to check your instance's primary verified wallet. A wallet without `DEFAULT_ADMIN_ROLE` on the router is refused with `ROUTER_ADMIN_ROLE_MISSING`, unless it holds the `returnCollateralToBorrower` function permission.
+</ParamField>
+
+<ParamField body="txHash" type="string">
+  Hash of the transaction you broadcast. Send it to confirm the transaction and record the return. Omit it to receive the calldata.
+</ParamField>
+
+## Response Fields
+
+<ResponseField name="data" type="object">
+  <Expandable>
+    <ResponseField name="liquidationId" type="string">Liquidation ID, echoed back.</ResponseField>
+    <ResponseField name="success" type="boolean">Nested inside `data` on the calldata response.</ResponseField>
+    <ResponseField name="action" type="string">`SIGN_TRANSACTION`. Returned when `txHash` is omitted.</ResponseField>
+    <ResponseField name="transaction" type="object">Unsigned transaction, `{ to, data, value, chainId }`, targeting the liquidation router. Returned when `txHash` is omitted.</ResponseField>
+    <ResponseField name="functionName" type="string">`returnCollateralToBorrower`. Returned when `txHash` is omitted.</ResponseField>
+    <ResponseField name="heldBy" type="string">`PERMISSION` when the signer passes through the `returnCollateralToBorrower` function permission rather than `DEFAULT_ADMIN_ROLE`, with `permission` beside it. Absent otherwise, and on a confirm with `txHash`.</ResponseField>
+    <ResponseField name="amount" type="string">What the router returned to the borrower, read from the transaction. Returned when confirming with `txHash`.</ResponseField>
+    <ResponseField name="txHash" type="string">Transaction hash. Returned when confirming with `txHash`.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+A confirmed return is recorded on [List Transactions](/endpoints/lending/list-transactions) as `COLLATERAL_RETURNED`, with the amount in token units. The record keeps its status.
+
+<RequestExample>
+```bash cURL
+curl -X POST "https://api.trusset.org/lending-external-securities-v2/api/liquidations/return-collateral/14" \
+  -H "X-API-Key: trusset_your_key_here" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "amount": "20",
+    "marketId": "cmssh7p1k0001cghxq2m4v8rz",
+    "signerAddress": "0x5a3c9e71b0d24f86a1c7e5039b2d84f6c1a0e7d3"
+  }'
+```
+```typescript TypeScript
+const url = `https://api.trusset.org/lending-external-securities-v2/api/liquidations/return-collateral/${liquidationId}`;
+const headers = {
+  'X-API-Key': 'trusset_your_key_here',
+  'Content-Type': 'application/json'
+};
+const body = { amount: '20', marketId, signerAddress: adminWallet.address };
+
+const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });
+const { data, error } = await res.json();
+if (error) throw new Error(`${error.code}: ${error.message}`);
+
+const tx = await adminWallet.sendTransaction(data.transaction);
+await tx.wait();
+await fetch(url, {
+  method: 'POST',
+  headers,
+  body: JSON.stringify({ ...body, txHash: tx.hash })
+});
+```
+</RequestExample>
+
+<ResponseExample>
+```json Calldata Response
+{
+  "success": true,
+  "data": {
+    "success": true,
+    "liquidationId": "14",
+    "action": "SIGN_TRANSACTION",
+    "transaction": {
+      "to": "0x067a3feea46649adad8e31c33b3a4d8774b8d8cf",
+      "data": "0x...",
+      "value": "0",
+      "chainId": 11155111
+    },
+    "functionName": "returnCollateralToBorrower"
+  }
+}
+```
+```json Confirmed Response
+{
+  "success": true,
+  "data": {
+    "liquidationId": "14",
+    "amount": "20.0",
+    "txHash": "0xa41f6c3e8d27b05e91c4d6a38f2b7e05c9d13a64b8e2f07c5d9a16b3e48c72f0"
+  }
+}
+```
+```json Error - Already Settled
+{
+  "success": false,
+  "error": {
+    "code": "ALREADY_SETTLED",
+    "message": "Already settled"
+  }
+}
+```
+</ResponseExample>
+
+## Error Codes
+
+| Code | HTTP | Cause |
+|---|---|---|
+| `INVALID_ID` | `400` | `liquidationId` is not spelled as the liquidations list returns it: a whole number without leading zeros, spaces or hex |
+| `VALIDATION_ERROR` | `400` | `amount` is missing, not a positive decimal string or has more decimals than the collateral token, or another field is malformed. `details` names the field |
+| `AMBIGUOUS_LIQUIDATION_ID` | `400` | This ID exists on more than one market in your instance. The error carries `candidates`. Resend with `marketId` |
+| `ALREADY_SETTLED` | `400` | The liquidation is settled here or on the router, or it is written off and its router record is closed. A confirm call with `txHash` skips the check |
+| `WALLET_NOT_CONFIGURED` | `400` | No verified wallet is registered on this instance to resolve the signer against |
+| `ROUTER_ADMIN_ROLE_MISSING` | `400` | The signer lacks `DEFAULT_ADMIN_ROLE` and the `returnCollateralToBorrower` permission on the router. No grant calldata is offered |
+| `TX_NOT_VERIFIED` | `400` | The confirmed transaction targets a different liquidation |
+| `RETURN_TX_REVERTED` | `400` | The return could not be prepared or recorded, for example because a chain read failed. `error.txHash` carries the hash when one exists |
+| `LIQUIDATION_NOT_FOUND` | `404` | No liquidation with that ID on your instance, and none could be adopted from chain |
+| `MARKET_NOT_FOUND` | `404` | `marketId` was supplied but names no market on your instance |
+| `LIQUIDATION_ON_VENUE` | `409` | The record's Dutch auction is still open, so the router holds none of its collateral |
+| `PERMISSION_INACTIVE` | `409` | The wallet holds the `returnCollateralToBorrower` permission, but the router runs an implementation that does not honour it yet |
+| `LOAN_STATE_UNAVAILABLE` | `503` | The collateral token of this liquidation could not be read. Nothing was built or recorded. Retry shortly |
+| `ROLE_UNVERIFIABLE` | `503` | The role check could not read the router. Nothing was built. Retry shortly |
+| `ROUTER_UNRESOLVED` | `503` | The market's liquidation router could not be read. Retry shortly |
+| `ROUTER_UNREADABLE` | `503` | The record is written off, and whether its router record is still open could not be read. Nothing was signed. Retry shortly |
+
+Confirming with `txHash` can also return any [transaction verification error](/endpoints/introduction#confirm-a-transaction). A return that reverted on-chain is refused there with `TX_REVERTED`.

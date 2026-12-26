@@ -10,9 +10,15 @@ Builds the `setAtomicMode` transaction on the market's liquidation router, or co
   In atomic mode a liquidation succeeds only while the sale recipient can buy. Without a live bid, enough allowance and balance, or a fresh price, every liquidation reverts and loans stay liquidatable, also loans the pool is losing money on. Read the state with [Get Atomic Sale](/endpoints/lending/get-atomic-sale) before switching, and switch back to two-step when the sale recipient stops bidding.
 </Warning>
 
+## Several collateral tokens
+
+The mode applies to every collateral token of a credit desk. The bids are per token, so each token needs a live bid from [Set Sale Bid](/endpoints/lending/set-sale-bid) before you switch. While atomic mode is on, loans against a token without a usable bid cannot be liquidated. The answer warns with `TOKEN_BID_MISSING` and still returns the transaction. A token with Dutch auctions on keeps opening auctions.
+
+On an older router with a single bid, only the first token sells atomically. Loans against a further token are liquidated in two steps.
+
 ## When atomic mode is refused
 
-Switching atomic mode on is refused with `409 ATOMIC_SALE_UNAVAILABLE` where the router would ignore the mode. The current router sells atomically only on a live market price (`MARKET`), so a market priced by a NAV, an oracle or a fixed price is refused. Atomic routers deployed before that rule sell on any price source, and no market on them is refused on this ground. `details.reasonCode` is `ROUTER_MARKET_PRICE_ONLY`, with `priceSource` and `realizationMode` beside it.
+Switching atomic mode on is refused with `409 ATOMIC_SALE_UNAVAILABLE` where the router would ignore the mode. An upgraded router sells at every price source, and no market on it is refused on this ground. An older router may sell atomically only on a live market price (`MARKET`). A market priced by a NAV, an oracle or a fixed price is refused there until the router administrator upgrades it. `details.reasonCode` is `ROUTER_MARKET_PRICE_ONLY`, with `priceSource` and `realizationMode` beside it.
 
 When the price source, or the rule of the router on a market that is not `MARKET`-priced, cannot be read, the call answers `503 MARKET_STATE_UNAVAILABLE`. Switching back to two-step is never refused on this ground.
 
@@ -58,7 +64,7 @@ The calldata response:
   </Expandable>
 </ResponseField>
 
-When the router already runs the requested mode, nothing is built: the answer carries `alreadySet: true`, `mode`, `modeName`, `routerAddress` and `atomic`.
+When the router already runs the requested mode, nothing is built: the answer carries `alreadySet: true`, `mode`, `modeName`, `routerAddress` and `atomic`. On a desk with several collateral tokens it also carries `warnings` for the tokens without a usable bid.
 
 The confirmed response carries `txHash`, `signedBy`, `mode` and `modeName` as the transaction set them, `currentMode` and `currentModeName` as the router answers now, and `routerAddress`. The change is written to the audit log as `LENDING_ATOMIC_MODE_SET`. The calldata example below shortens `atomic`.
 
@@ -66,12 +72,16 @@ The confirmed response carries `txHash`, `signedBy`, `mode` and `modeName` as th
 
 | `code` | When |
 |---|---|
+| `TOKEN_BID_MISSING` | On a desk with several collateral tokens, a token has no usable bid. Carries `reasonCode` (`NO_BID`, `BID_EXPIRED` or `BID_BELOW_FLOOR`), the token and `opensAt` |
+| `TOKEN_BID_UNVERIFIED` | The bid for a token could not be read |
+| `COLLATERAL_TOKENS_UNREAD` | The collateral tokens could not all be read, so a token without a bid may be missing |
 | `DUTCH_AUCTIONS_ON` | The market opens Dutch auctions, which take precedence: liquidations keep opening auctions instead of selling atomically. The remainder of an expired auction reaches the router two-step, and [Sell Pending Liquidation](/endpoints/lending/sell-pending-liquidation) can sell it |
 | `DECLARED_PATH_AUCTION` | The lender of record declared `AUCTION` as its realization path and Dutch auctions are off, so liquidations sell to the standing bid instead |
 | `ATOMIC_BUYER_UNAVAILABLE` | The sale recipient cannot buy now, so every atomic liquidation would revert. Carries `reasonCode` |
 | `ATOMIC_BUYER_UNVERIFIED` | Whether the sale recipient can buy could not be read |
 | `SELF_PURCHASE_TWO_STEP_ONLY` | Always on atomic mode. The sale recipient's own loans can be liquidated only in two-step mode |
 | `SALE_RECIPIENT_LENDER_SIDE` | The sale recipient is also the lender of record, collateral agent, liquidation operator, controller or router administrator. Carries `roles`. See [Get Atomic Sale](/endpoints/lending/get-atomic-sale) |
+| `ALLOWANCE_SHARED_WITH_REPAY_BIDS`, `BALANCE_SHARED_WITH_REPAY_BIDS`, `REPAY_BUDGETS_UNREAD` | The sale recipient also buys from borrowers who repay with collateral. See the warnings of [Get Atomic Sale](/endpoints/lending/get-atomic-sale#warnings) |
 
 <RequestExample>
 ```bash cURL
@@ -88,7 +98,8 @@ const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ m
 const { success, data, error } = await res.json();
 if (!success) throw new Error(`${error.code}: ${error.message}`);
 if (data.alreadySet) return;
-if (data.warnings.some((w: { code: string }) => w.code === 'ATOMIC_BUYER_UNAVAILABLE')) {
+const blocking = ['TOKEN_BID_MISSING', 'ATOMIC_BUYER_UNAVAILABLE'];
+if (data.warnings.some((w: { code: string }) => blocking.includes(w.code))) {
   throw new Error('The sale recipient cannot buy yet');
 }
 
@@ -120,7 +131,7 @@ await fetch(url, { method: 'POST', headers, body: JSON.stringify({ txHash: tx.ha
     "previousMode": 0,
     "routerAddress": "0x067a3feea46649adad8e31c33b3a4d8774b8d8cf",
     "atomic": {
-      "marketId": "cmuvtwr29002ds2mft47ye2yl",
+      "marketId": "cmssh7p1k0001cghxq2m4v8rz",
       "available": true,
       "mode": 0,
       "modeName": "TWO_STEP",
@@ -132,12 +143,20 @@ await fetch(url, { method: 'POST', headers, body: JSON.stringify({ txHash: tx.ha
     },
     "warnings": [
       {
+        "code": "TOKEN_BID_MISSING",
+        "reasonCode": "NO_BID",
+        "collateralTokenAddress": "0x4edb883598e5dbd5b78810b0d084e4311e33e596",
+        "collateralTokenSymbol": "NORD32",
+        "opensAt": "2026-10-19T09:14:24.000Z",
+        "message": "NORD32 has no bid. Once atomic mode is on, loans against NORD32 cannot be liquidated."
+      },
+      {
         "code": "SELF_PURCHASE_TWO_STEP_ONLY",
         "message": "The sale recipient's own loans can only be liquidated in two-step mode."
       }
     ],
     "confirmWith": {
-      "endpoint": "POST /lending-external-securities-v2/api/liquidations/cmuvtwr29002ds2mft47ye2yl/atomic-mode",
+      "endpoint": "POST /lending-external-securities-v2/api/liquidations/cmssh7p1k0001cghxq2m4v8rz/atomic-mode",
       "field": "txHash",
       "body": { "txHash": null }
     }
@@ -188,7 +207,7 @@ await fetch(url, { method: 'POST', headers, body: JSON.stringify({ txHash: tx.ha
 | `TX_NOT_VERIFIED` | `400` | The confirmed transaction set no atomic mode on this market's router |
 | `ATOMIC_MODE_FAILED` | `400` | The change could not be prepared or confirmed and no more specific code applied |
 | `MARKET_NOT_FOUND` | `404` | No market with this ID on your instance. See [Market IDs](/endpoints/lending/list-markets#market-ids) |
-| `ATOMIC_SALE_UNAVAILABLE` | `409` | Atomic mode was requested, but the router sells atomically only on a live market price and this market is priced another way. `details` carries `priceSource`, `realizationMode` and `reasonCode`. Keep the market two-step |
+| `ATOMIC_SALE_UNAVAILABLE` | `409` | Atomic mode was requested on an older router that sells atomically only on a live market price, and this market is priced another way. `details` carries `priceSource`, `realizationMode` and `reasonCode`. Keep the market two-step, or have the router administrator upgrade the router |
 | `MARKET_STATE_UNAVAILABLE` | `503` | The market's price source, or whether its router sells atomically at that price source, could not be read. Nothing was signed. Retry shortly |
 | `ROUTER_UNREADABLE` | `503` | The router, or its current mode, could not be read. Retry shortly |
 | `ROUTER_UNRESOLVED` | `503` | The market's liquidation router could not be read. Retry shortly |

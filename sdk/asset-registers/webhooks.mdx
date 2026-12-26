@@ -34,8 +34,8 @@ app.post('/hooks/trusset', express.raw({ type: 'application/json' }), async (req
     })
     if (event.type !== 'test' && !processed.has(event.idempotencyKey)) {
       processed.add(event.idempotencyKey)
-      if (event.type === 'market.created' || event.type === 'market.adopted') console.log(event.type, event.data.marketAddress, event.data.tokenAddress)
-      else console.log(event.type, event.data.ref, event.data.holder, event.data.currentAmount)
+      if ('ref' in event.data) console.log(event.type, event.data.ref, event.data.holder, event.data.currentAmount)
+      else console.log(event.type, event.data.marketAddress, event.data.tokenAddress)
     }
     res.sendStatus(204)
   } catch (err) {
@@ -69,9 +69,13 @@ function describe(event: PledgeWebhookDelivery): string {
   if (event.type === 'test') return event.data.message
   if (event.type === 'market.created') return `new market ${event.data.marketAddress} on token ${event.data.tokenAddress}`
   if (event.type === 'market.adopted') return `a lender took market ${event.data.marketAddress}`
+  if (event.type === 'market.collateral_listed') return `token ${event.data.tokenAddress} added, open from ${event.data.opensAt}`
+  if (event.type === 'market.collateral_terms_changed') return `new terms for token ${event.data.tokenAddress}`
+  if (event.type === 'market.collateral_removed') return `token ${event.data.tokenAddress} removed`
   if (event.type === 'pledge.created') return `enter ${event.data.amount} for ${event.data.holder} in favour of ${event.data.pledgee}`
   if (event.type === 'pledge.released') return `take the entry for ${event.data.ref} off`
   if (event.type === 'pledge.enforced') return `${event.data.amount} seized to ${event.data.to}, final: ${event.data.final}`
+  if (event.type === 'pledge.sold') return `${event.data.amount} sold by the holder, final: ${event.data.final}`
   return `${event.type}: ${event.data.currentAmount} still locked under ${event.data.ref}`
 }
 ```
@@ -80,14 +84,20 @@ function describe(event: PledgeWebhookDelivery): string {
 |---|---|
 | `market.created` | A market was deployed on a token you keep the register for. Import it with `assetRegisters.importMarket(event.data.marketAddress)` |
 | `market.adopted` | A lender took that market. `data.collateralAgent` is the pledgee your entries will name |
+| `market.collateral_listed` | A further collateral token was added to a market. `data.opensAt` is the time from which loans can use it |
+| `market.collateral_terms_changed` | The terms of a further token changed. `data.terms` carries the new ones |
+| `market.collateral_removed` | A further token was removed. No loan stood on it any more |
 | `pledge.created` | A new lock. Enter it against the holder's position |
 | `pledge.increased`, `pledge.decreased` | The standing amount changed. `data.currentAmount` is the new figure |
 | `pledge.released` | The pledge ended and the entry can come off |
 | `pledge.enforced` | A seizure. With `data.final: true` the pledge was realized. Otherwise it stands for `data.currentAmount` |
+| `pledge.sold` | The holder sold pledged collateral to repay the loan. It is a sale by the holder, not a seizure. With `data.final: true` the pledge ended. A webhook that receives `pledge.enforced` receives it too |
 | `pledge.split` | Part of a pledge moved to a new reference, with the same holder and pledgee |
 | `pledge.shortfall` | A freeze market found less frozen balance than it asked to release. Reconcile the entry |
 
-The types of `market.created` and `market.adopted` are in `@trusset/sdk` from 0.14.0. Version 0.13.0 verifies and returns both events without their types, so compare `event.type` as a string there. Their fields are listed under [Market created](/endpoints/asset-register/pledge-webhooks#market-created) and [Market adopted](/endpoints/asset-register/pledge-webhooks#market-adopted).
+The types of `market.created` and `market.adopted` are in `@trusset/sdk` from 0.14.0. Version 0.13.0 verifies and returns both events without their types, so compare `event.type` as a string there. The three `market.collateral_*` types and `pledge.sold` are typed from 0.15.0. The fields of the first two are listed under [Market created](/endpoints/asset-register/pledge-webhooks#market-created) and [Market adopted](/endpoints/asset-register/pledge-webhooks#market-adopted).
+
+On a market with several collateral tokens an event is about one token, named in `data.tokenAddress`. A register hears of its own tokens only. In `market.created` and `market.adopted` the main fields then describe its token, and `collateralTokens` leaves the others out.
 
 Amounts are integer strings in the collateral token's base units. Divide by ten to the power of `data.token.decimals` before a figure goes into a register entry. In a `CUSTODY` market the token moved to the adapter, which is a transfer for security and not a pledge. `data.collateralMode` says which one an event describes.
 

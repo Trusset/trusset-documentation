@@ -1,13 +1,15 @@
 ---
 title: 'Pledge Webhooks'
-description: 'Signed deliveries for every new lending market, its lender, and every collateral lock, change, release and enforcement on it'
+description: 'Signed deliveries for every new credit desk, its lender, and every collateral lock, change, release and enforcement on it'
 ---
 
 This page is for the party that receives market and pledge events, most often a register provider. After reading it you can create a webhook, verify its deliveries and rely on their order.
 
-A pledge webhook sends your server one signed `POST` when a lending market is created, one when a lender takes it, and one for every change to a pledge on the lending markets your instance can read. A pledge event carries what a register entry needs: the holder, the pledgee, the amount, the transaction and whether the pledge still stands. A register provider enters and releases pledges from these deliveries without polling [List Pledges](/endpoints/asset-register/list-pledges). The register entry stays the register provider's own act: a delivery reports the chain, and no webhook writes to a register.
+A pledge webhook sends your server one signed `POST` when a credit desk is created, one when a lender takes it, and one for every change to a pledge or to a further collateral token on the credit desks your instance can read. A pledge event carries what a register entry needs: the holder, the pledgee, the amount, the transaction and whether the pledge still stands. A register provider enters and releases pledges from these deliveries without polling [List Pledges](/endpoints/asset-register/list-pledges). The register entry stays the register provider's own act: a delivery reports the chain, and no webhook writes to a register.
 
 Deployers, lenders of record and register providers use the same webhooks. Each receives the pledge events of the markets its own instance can read. [`market.created`](#market-created) and [`market.adopted`](#market-adopted) go to the deployer of the market and to the register named for its collateral token.
+
+On a credit desk with several collateral tokens an event is always about one token, named in `data.tokenAddress`. The deployer and the lender of record receive the events of every token. A register receives only the events of the tokens it imported.
 
 ## Create a webhook
 
@@ -21,7 +23,7 @@ Webhooks are created and managed in the Issuer Portal, on the Webhooks page of t
     An `https` URL on a public host, without credentials in the URL. Redirects are not followed.
   </Step>
   <Step title="Choose events and markets">
-    All nine events and all markets by default. A webhook set to all markets also covers markets the instance imports or deploys later. A webhook that names markets takes at most 50 of them. The choice of markets limits the pledge events only: `market.created` and `market.adopted` are sent for every market.
+    All thirteen events and all markets by default. A webhook set to all markets also covers markets the instance imports or deploys later. A webhook that names markets takes at most 50 of them. The choice of markets limits the pledge and collateral events only: `market.created` and `market.adopted` are sent for every market.
   </Step>
   <Step title="Save the signing secret">
     The secret is shown once, when the webhook is created. Store it where your receiver can read it.
@@ -34,13 +36,13 @@ A webhook keeps the events it was created with. When `market.created` or `market
 
 ## Which markets a webhook covers
 
-For pledge events:
+For pledge and collateral events:
 
 | Instance | Markets |
 |---|---|
 | The deployer of a market | Its own markets |
 | The lender of record | The markets it took |
-| An asset register | The markets it [imported](/endpoints/asset-register/import-market) |
+| An asset register | The markets it [imported](/endpoints/asset-register/import-market), for the tokens it imported |
 
 A register stops receiving a market's events when it declines the market, and when the deployer clears or replaces the register for the token.
 
@@ -48,17 +50,21 @@ A register stops receiving a market's events when it declines the market, and wh
 
 | `type` | Sent when | Extra fields in `data` |
 |---|---|---|
-| `market.created` | A lending market was deployed. See [Market created](#market-created) | Its own `data`, without a pledge |
+| `market.created` | A credit desk was deployed. See [Market created](#market-created) | Its own `data`, without a pledge |
 | `market.adopted` | A lender of record took the market. See [Market adopted](#market-adopted) | Its own `data`, without a pledge |
+| `market.collateral_listed` | A further collateral token was added to a credit desk. See [Collateral of a desk](#collateral-of-a-desk) | Its own `data`, with `opensAt` and `terms` |
+| `market.collateral_removed` | A further collateral token was removed. No loan stood on it any more | Its own `data`, without `terms` |
+| `market.collateral_terms_changed` | The loan to value, the liquidation terms or the limits of a further collateral token changed | Its own `data`, with the new `terms` |
 | `pledge.created` | A loan opened, or collateral was added under a new reference, and the adapter locked it in favour of the pledgee | |
 | `pledge.increased` | Collateral was added to an existing pledge | |
 | `pledge.decreased` | Part of the collateral was returned to the holder | |
 | `pledge.released` | The pledge ended and the remaining collateral was released to the holder | `shortfallBorne`, only when the adapter returned less than the pledge recorded |
 | `pledge.enforced` | Collateral was seized in a liquidation | `to`, the recipient, normally the market's liquidation router or auction module. `final`, `true` when the seizure took the last of the pledge |
+| `pledge.sold` | The holder sold pledged collateral to [repay the loan](/endpoints/lending/repay-with-collateral). It is a sale by the holder, not a seizure. A webhook that receives `pledge.enforced` receives it too | `to`, the liquidation router, which passes the tokens to the buyer. `final`, `true` when the sale took the last of the pledge |
 | `pledge.split` | Part of a pledge moved to a new reference with the same holder and pledgee. The event describes the new pledge | `fromRef`, `toRef`, `parentCurrentAmount` |
 | `pledge.shortfall` | A freeze market asked the token to unfreeze more than was still frozen for the holder | `requested`, `unfrozen` |
 
-For a register, `market.created` announces a market on a token it keeps, `market.adopted` names its lender, `pledge.created` opens an entry and `pledge.released` takes it off. `pledge.enforced` with `final: true` means the pledge was realized. A `pledge.enforced` with `final: false` is a partial seizure, and the pledge stands for `currentAmount`.
+For a register, `market.created` announces a market on a token it keeps, `market.adopted` names its lender, `pledge.created` opens an entry and `pledge.released` takes it off. `pledge.enforced` with `final: true` means the pledge was realized. A `pledge.enforced` with `final: false` is a partial seizure, and the pledge stands for `currentAmount`. `pledge.sold` reads the same way for a sale by the holder.
 
 In a `CUSTODY` market the token moves to the adapter, which is a transfer for security and not a pledge. The events are sent all the same, with `collateralMode: CUSTODY`, so a register that records pledges can skip them. See [Collateral mode changes what to record](/endpoints/asset-register/introduction#collateral-mode-changes-what-to-record).
 
@@ -77,11 +83,13 @@ The event says that the market exists. It does not say that a lender has taken i
 
 The lender, the collateral agent and the router are read from the chain when the event is queued, so a market that a lender took in the meantime says so. The key to store is `data.marketAddress`.
 
+**Several collateral tokens.** The deployer hears of every token: `tokenAddress` is the first token of the desk, and `collateralTokens` lists all of them. A register hears of its own tokens only. `tokenAddress`, `adapterAddress` and `token` describe the token it keeps, and `collateralTokens` leaves the others out. When a register keeps several tokens of the desk, the main fields describe the first of them.
+
 **Starting point.** The event covers markets that were recorded, or whose register was named, after the webhook was created. When you add the event to an existing webhook, the markets of the last 7 days that meet this rule are sent as well. A register reads [List Register Queue](/endpoints/asset-register/list-register-queue) once for the markets that already wait.
 
 ## Market adopted
 
-`market.adopted` is sent once per market and webhook, when a lender of record takes a market that was created without one. It goes to the same two parties as `market.created`, under the same rules, and never to the lender.
+`market.adopted` is sent once per market and webhook, when a lender of record takes a market that was created without one. It goes to the same two parties as `market.created`, under the same rules, and never to the lender. A register hears of its own tokens only here too.
 
 The event is built from the adoption on chain, once its block is final. It names the parties of that transaction: the lender of record, the collateral agent, the sale recipient and the liquidation operator. For a register, the collateral agent is the pledgee its entries will name. A market is adopted once. A sale recipient that changes later is not reported.
 
@@ -89,21 +97,29 @@ The event is sent within about a minute of finality when the lender confirmed th
 
 **Starting point.** The event covers adoptions after the webhook was created. When you add the event to an existing webhook, the adoptions of the last 7 days that meet this rule are sent as well. A register named after the adoption receives the event as soon as it is named.
 
+## Collateral of a desk
+
+The three `market.collateral_` events report the further collateral tokens of a credit desk. The first token is part of `market.created` and has no such event.
+
+`market.collateral_listed` is sent for every token added to a desk, at its creation or later. `opensAt` is the time from which loans can use the token, seven days after it was added to a desk that has a lender of record. `terms` holds its risk terms and limits.
+
+The events go to the instances that read the desk, under the rules of the pledge events. A register receives them for a token it has already imported. A register named for a token that joins a desk later finds the desk in [List Register Queue](/endpoints/asset-register/list-register-queue). It also receives `market.created` for the desk when that was not sent to the webhook before.
+
 ## Payload
 
 <ResponseField name="id" type="string">The delivery ID. It stays the same across retries of one delivery. A replay gets a new one.</ResponseField>
-<ResponseField name="type" type="string">One of the nine events, or `test` for a test delivery.</ResponseField>
+<ResponseField name="type" type="string">One of the thirteen events, or `test` for a test delivery.</ResponseField>
 <ResponseField name="webhookId" type="string">The webhook this delivery belongs to.</ResponseField>
 <ResponseField name="instanceId" type="string">The instance that owns the webhook.</ResponseField>
 <ResponseField name="idempotencyKey" type="string">One key per chain log and event type, and for `market.created` and `market.adopted` one key per market. Store it and skip a key you have already processed.</ResponseField>
 <ResponseField name="emittedAt" type="string">When the event was queued, ISO 8601. The chain time is `data.transaction.at`.</ResponseField>
 <ResponseField name="data" type="object">
-  The fields of the seven pledge events. `market.created` has [its own](#data-of-market-created), and so has [`market.adopted`](#data-of-market-adopted).
+  The fields of the eight pledge events. `market.created` has [its own](#data-of-a-created-market), and so have [`market.adopted`](#data-of-an-adopted-market) and the [collateral events](#data-of-the-collateral-events).
   <Expandable defaultOpen>
     <ResponseField name="network" type="string">The network of the market, for example `ETHEREUM`.</ResponseField>
     <ResponseField name="environment" type="string">`PRODUCTION` or `DEVELOPMENT`.</ResponseField>
     <ResponseField name="chainId" type="integer">The chain ID, or `null` when it could not be resolved.</ResponseField>
-    <ResponseField name="marketAddress" type="string">The lending market, lowercased.</ResponseField>
+    <ResponseField name="marketAddress" type="string">The credit desk, lowercased.</ResponseField>
     <ResponseField name="adapterAddress" type="string">The collateral adapter that emitted the log.</ResponseField>
     <ResponseField name="tokenAddress" type="string">The collateral token.</ResponseField>
     <ResponseField name="collateralMode" type="string">`FREEZE` or `CUSTODY`.</ResponseField>
@@ -115,7 +131,7 @@ The event is sent within about a minute of finality when the lender confirmed th
     <ResponseField name="amount" type="string">The amount this event moved, in the token's base units. On `pledge.shortfall` it is the part the token could not release: the amount requested less the amount unfrozen.</ResponseField>
     <ResponseField name="currentAmount" type="string">What is still locked under `ref` after this event, in base units.</ResponseField>
     <ResponseField name="active" type="boolean">`true` while the pledge has not ended and `currentAmount` is above zero.</ResponseField>
-    <ResponseField name="loanId" type="string">The loan the lock was created for, when exactly one loan of the market is recorded for the locking transaction. `null` otherwise.</ResponseField>
+    <ResponseField name="loanId" type="string">The loan the lock was created for, when exactly one loan of the market is recorded for the locking transaction. On `pledge.sold` it is the loan the sale repaid. `null` otherwise.</ResponseField>
     <ResponseField name="transaction" type="object">`hash`, `logIndex`, `block` and `at` of the log behind this event. `at` is the block time, ISO 8601.</ResponseField>
     <ResponseField name="pledge" type="object">The pledge after this event: `ref`, `holder`, `pledgee`, `pledgeeUnavailable`, `amount` (everything ever locked under the reference), `currentAmount`, `active`, `lockedAt` and `endedAt`, as on [List Pledges](/endpoints/asset-register/list-pledges#response-fields).</ResponseField>
   </Expandable>
@@ -174,19 +190,20 @@ Amounts are integer strings in the collateral token's base units, exactly as the
 }
 ```
 
-### Data of market.created
+### Data of a created market
 
 <ResponseField name="data" type="object">
   <Expandable defaultOpen>
     <ResponseField name="network" type="string">The network of the market, for example `ETHEREUM`.</ResponseField>
     <ResponseField name="environment" type="string">`PRODUCTION` or `DEVELOPMENT`.</ResponseField>
     <ResponseField name="chainId" type="integer">The chain ID, or `null` when it could not be resolved.</ResponseField>
-    <ResponseField name="marketAddress" type="string">The new lending market, lowercased.</ResponseField>
-    <ResponseField name="adapterAddress" type="string">The collateral adapter of the market, or `null`.</ResponseField>
+    <ResponseField name="marketAddress" type="string">The new credit desk, lowercased.</ResponseField>
+    <ResponseField name="adapterAddress" type="string">The collateral adapter of the token in `tokenAddress`, or `null`.</ResponseField>
     <ResponseField name="liquidationRouterAddress" type="string">The liquidation router of the market, lowercased, as in [List Register Queue](/endpoints/asset-register/list-register-queue). Seized collateral normally goes there.</ResponseField>
-    <ResponseField name="tokenAddress" type="string">The collateral token, lowercased.</ResponseField>
+    <ResponseField name="tokenAddress" type="string">The collateral token, lowercased: the first token of the desk, or for a register the first token it keeps.</ResponseField>
     <ResponseField name="collateralMode" type="string">`FREEZE` or `CUSTODY`.</ResponseField>
     <ResponseField name="token" type="object">`name`, `symbol`, `isin` and `decimals` of the collateral token as the market records them. Any of them can be `null`.</ResponseField>
+    <ResponseField name="collateralTokens" type="array">Every collateral token of the desk, the first token at index `0`. For a register, only the tokens it keeps. Each entry is `{ tokenAddress, adapterAddress, name, symbol, isin, decimals, first, opensAt }`. `opensAt` is `null` on the first token.</ResponseField>
     <ResponseField name="borrowAsset" type="object">`address`, `symbol` and `decimals` of the asset lent against the collateral.</ResponseField>
     <ResponseField name="lenderOfRecord" type="string">The wallet of the lender of record, or `null` while the market has none.</ResponseField>
     <ResponseField name="seekingLender" type="boolean">`true` while the market waits for a lender of record.</ResponseField>
@@ -214,7 +231,19 @@ Amounts are integer strings in the collateral token's base units, exactly as the
     "tokenAddress": "0x39478e924930d7fed1fa3803ecf9b0ddc08ce512",
     "collateralMode": "FREEZE",
     "token": { "name": "ACME Senior Bond 2030", "symbol": "ACME30", "isin": "DE000A3E5XK7", "decimals": 18 },
-    "borrowAsset": { "address": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", "symbol": "USDC", "decimals": 6 },
+    "collateralTokens": [
+      {
+        "tokenAddress": "0x39478e924930d7fed1fa3803ecf9b0ddc08ce512",
+        "adapterAddress": "0x5c1d8e3f0a2b47c6913d0e8a7f24b6c5d9031e7a",
+        "name": "ACME Senior Bond 2030",
+        "symbol": "ACME30",
+        "isin": "DE000A3E5XK7",
+        "decimals": 18,
+        "first": true,
+        "opensAt": null
+      }
+    ],
+    "borrowAsset": { "address": "0x1abaea1f7c830bd89acc67ec4af516284b1bc33c", "symbol": "EURC", "decimals": 6 },
     "lenderOfRecord": null,
     "seekingLender": true,
     "collateralAgent": null,
@@ -229,7 +258,7 @@ Amounts are integer strings in the collateral token's base units, exactly as the
 }
 ```
 
-### Data of market.adopted
+### Data of an adopted market
 
 Every field of `market.created`, with these differences:
 
@@ -262,7 +291,19 @@ Every field of `market.created`, with these differences:
     "tokenAddress": "0x39478e924930d7fed1fa3803ecf9b0ddc08ce512",
     "collateralMode": "FREEZE",
     "token": { "name": "ACME Senior Bond 2030", "symbol": "ACME30", "isin": "DE000A3E5XK7", "decimals": 18 },
-    "borrowAsset": { "address": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", "symbol": "USDC", "decimals": 6 },
+    "collateralTokens": [
+      {
+        "tokenAddress": "0x39478e924930d7fed1fa3803ecf9b0ddc08ce512",
+        "adapterAddress": "0x5c1d8e3f0a2b47c6913d0e8a7f24b6c5d9031e7a",
+        "name": "ACME Senior Bond 2030",
+        "symbol": "ACME30",
+        "isin": "DE000A3E5XK7",
+        "decimals": 18,
+        "first": true,
+        "opensAt": null
+      }
+    ],
+    "borrowAsset": { "address": "0x1abaea1f7c830bd89acc67ec4af516284b1bc33c", "symbol": "EURC", "decimals": 6 },
     "lenderOfRecord": "0xd27e4a9c81b35f60e7d2c49a8b1f5e3067c95b60",
     "seekingLender": false,
     "collateralAgent": "0x95b8f03e6c7d21a4b98e5f0c3d6a7124e8b02e07",
@@ -274,6 +315,59 @@ Every field of `market.created`, with these differences:
       "logIndex": 14,
       "block": 23897379,
       "at": "2026-11-19T08:16:11.000Z"
+    }
+  }
+}
+```
+
+### Data of the collateral events
+
+<ResponseField name="data" type="object">
+  <Expandable defaultOpen>
+    <ResponseField name="network" type="string">The network of the market.</ResponseField>
+    <ResponseField name="environment" type="string">`PRODUCTION` or `DEVELOPMENT`.</ResponseField>
+    <ResponseField name="chainId" type="integer">The chain ID, or `null` when it could not be resolved.</ResponseField>
+    <ResponseField name="marketAddress" type="string">The credit desk, lowercased.</ResponseField>
+    <ResponseField name="adapterAddress" type="string">The collateral adapter of this token, or `null`.</ResponseField>
+    <ResponseField name="tokenAddress" type="string">The further collateral token.</ResponseField>
+    <ResponseField name="collateralMode" type="string">`FREEZE` or `CUSTODY`.</ResponseField>
+    <ResponseField name="token" type="object">`name`, `symbol`, `isin` and `decimals` of the token. Any of them can be `null`.</ResponseField>
+    <ResponseField name="opensAt" type="string">`market.collateral_listed` only. The time from which loans can use the token, ISO 8601.</ResponseField>
+    <ResponseField name="terms" type="object">`market.collateral_listed` and `market.collateral_terms_changed`. `collateralFactor`, `liquidationThreshold` and `liquidationBonus` in basis points, `maxTotalCollateral` and `maxUserCollateral` as decimal amounts of the token. `0.0` means no limit.</ResponseField>
+    <ResponseField name="transaction" type="object">`hash`, `logIndex`, `block` and `at` of the log behind this event.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+```json market.collateral_listed
+{
+  "id": "7c2e9d14-5b8f-4a63-b0d7-2f6a81c3e945",
+  "type": "market.collateral_listed",
+  "webhookId": "cmwm4q1x70005l80e9s2k6b3c",
+  "instanceId": "cmrz4d1v20000cghx8k6p3m7t",
+  "idempotencyKey": "ethereum:production:0x6227e99b453b78d093e5f6c96104abc3714830ea8ae4ba61d9823e80e96385f5:22:market.collateral_listed",
+  "emittedAt": "2026-12-14T09:32:18.000Z",
+  "data": {
+    "network": "ETHEREUM",
+    "environment": "PRODUCTION",
+    "chainId": 1,
+    "marketAddress": "0x70a0e25c7b768b87e658348b3b577678a173e038",
+    "adapterAddress": "0xd9af4e619b3db4a751cc80ea936c21761bcf0620",
+    "tokenAddress": "0x4edb883598e5dbd5b78810b0d084e4311e33e596",
+    "collateralMode": "FREEZE",
+    "token": { "name": "Nordwind Green Bond 2032", "symbol": "NORD32", "isin": "DE000A4NRD35", "decimals": 18 },
+    "opensAt": "2026-12-21T09:14:23.000Z",
+    "terms": {
+      "collateralFactor": "7000",
+      "liquidationThreshold": "8000",
+      "liquidationBonus": "500",
+      "maxTotalCollateral": "10000.0",
+      "maxUserCollateral": "0.0"
+    },
+    "transaction": {
+      "hash": "0x6227e99b453b78d093e5f6c96104abc3714830ea8ae4ba61d9823e80e96385f5",
+      "logIndex": 22,
+      "block": 24075318,
+      "at": "2026-12-14T09:14:23.000Z"
     }
   }
 }
@@ -324,11 +418,11 @@ Answer with any `2xx` within 10 seconds to accept a delivery. Only the status co
 
 A delivery gets up to 10 attempts over about 24 hours. The waits between them are 30 seconds, 2 minutes, 10 minutes, 30 minutes, 1 hour, 2 hours, 4 hours, 8 hours and 8 hours.
 
-**Order.** The pledge events of one market leave in chain order, by block and log position. `market.created` and `market.adopted` are read on their own and normally arrive before them, but do not rely on it. Each market is read on its own, so there is no single order across the markets of one webhook. While a delivery waits for its retry, the later events of the same webhook wait behind it. Once it is delivered, or marked failed, the queue moves on. A replay is sent at once and holds nothing back. On a paused webhook it waits, and it is sent first when the webhook is switched back on. A delivery still queued cannot be replayed: it answers `409 EVENT_NOT_SENT` and goes out in its turn, so a replay never overtakes the events ahead of it. On a paused webhook the same answer says the delivery is held and goes out when you switch the webhook back on.
+**Order.** The pledge events of one market leave in chain order, by block and log position. On a desk with several collateral tokens the pledges over each token are read on their own. Order events across tokens by `transaction.block` and `transaction.logIndex`. `market.created` and `market.adopted` are read on their own and normally arrive before them, but do not rely on it. Each market is read on its own, so there is no single order across the markets of one webhook. While a delivery waits for its retry, the later events of the same webhook wait behind it. Once it is delivered, or marked failed, the queue moves on. A replay is sent at once and holds nothing back. On a paused webhook it waits, and it is sent first when the webhook is switched back on. A delivery still queued cannot be replayed: it answers `409 EVENT_NOT_SENT` and goes out in its turn, so a replay never overtakes the events ahead of it. On a paused webhook the same answer says the delivery is held and goes out when you switch the webhook back on.
 
 **Suspended accounts.** While an account is suspended, its webhooks keep collecting events and send nothing. The queue is sent in order once the account is restored, as far as the 30-day retention reaches.
 
-**Access.** A delivery is sent only while the webhook's instance still reads the market of the event. For `market.created` and `market.adopted`, being named as the register of the token is enough. When an issuer removes or replaces a register, or the market leaves the instance, the deliveries still queued for that market are not sent. They show as failed with the reason `Not sent: this instance no longer reads the market of this event`, they do not count against the endpoint, and their content is no longer shown. A replay of such a delivery is refused with `403 MARKET_NOT_READABLE` for as long as the instance does not read the market. Once it reads the market again, for example after a register imports it again, the content is shown again and the replay goes out. The webhook's details in the Issuer Portal switch Replay off on these deliveries and say so. An account that is no longer approved as a register reads none of the markets it imported. They leave the market list of the Create Webhook page. A webhook that names one is refused with `403 REGISTER_NOT_APPROVED`.
+**Access.** A delivery is sent only while the webhook's instance still reads the market of the event and, for a register, its token. For `market.created` and `market.adopted`, being named as the register of the token is enough. When an issuer removes or replaces a register, or the market leaves the instance, the deliveries still queued for that market are not sent. They show as failed with the reason `Not sent: this instance no longer reads the market of this event`, they do not count against the endpoint, and their content is no longer shown. A replay of such a delivery is refused with `403 MARKET_NOT_READABLE` for as long as the instance does not read the market. Once it reads the market again, for example after a register imports it again, the content is shown again and the replay goes out. The webhook's details in the Issuer Portal switch Replay off on these deliveries and say so. An account that is no longer approved as a register reads none of the markets it imported. They leave the market list of the Create Webhook page. A webhook that names one is refused with `403 REGISTER_NOT_APPROVED`.
 
 **At least once.** A delivery can reach you more than once, for example when your `2xx` was lost on the way. Process each `idempotencyKey` once.
 

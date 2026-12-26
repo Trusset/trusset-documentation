@@ -1,0 +1,168 @@
+---
+title: 'List Collateral Tokens'
+api: 'GET /lending-external-securities-v2/api/markets/{marketId}/collateral-tokens'
+description: 'Read every collateral token of a credit desk with its price, terms and opening time'
+---
+
+Returns every token the credit desk accepts as collateral. The first entry is the token the desk was deployed with. Further tokens follow in the order they were added. The list is read from the chain, and the call works on every desk, also on one with a single token.
+
+## How Several Tokens Work
+
+A desk has one first collateral token and takes up to 31 further ones. Each loan stands on exactly one token. The borrower names it on [Open Loan](/endpoints/lending/open-loan), and it does not change for the life of the loan.
+
+| Separate for each token | Shared by the desk |
+|---|---|
+| Price oracle and price signer | Liquidity and settlement token (stablecoin) |
+| Collateral adapter, which holds or freezes this token only | Collateral mode, `FREEZE` or `CUSTODY` |
+| Loan to value, liquidation threshold and liquidation penalty | Price source |
+| Both collateral caps | Interest rates, loan terms, reserve and insurance fund |
+| Auction venue | Liquidation router, borrower and provider registers |
+
+- [Deploy Market](/endpoints/lending/deploy-market#further-collateral-tokens) creates a desk with up to five further tokens. They have no notice period.
+- [Add Collateral Token](/endpoints/lending/add-collateral-token) adds one after a lender of record has taken the desk. Loans can use it seven days later.
+- [Update Collateral Token](/endpoints/lending/update-collateral-token) changes the terms of a further token. [Update Market Config](/endpoints/lending/update-config) changes those of the first.
+- [Remove Collateral Token](/endpoints/lending/remove-collateral-token) takes a further token off the desk once nothing is pledged in it. The first token always stays.
+
+Calls that read or change one token take `tokenAddress`. Without it they answer for the first token, so an integration written for one token keeps working.
+
+`supported` is `false` on a market that runs an older implementation. It accepts its first token only, and [Add Collateral Token](/endpoints/lending/add-collateral-token) answers `409 DESK_UPGRADE_REQUIRED` until the market admin upgrades it. See [Upgrade Market](/endpoints/lending/upgrade-market).
+
+## Path Parameters
+
+<ParamField path="marketId" type="string" required>The market's record ID, as `id` on [List Markets](/endpoints/lending/list-markets), not its contract address. See [Market IDs](/endpoints/lending/list-markets#market-ids).</ParamField>
+
+## Response Fields
+
+<ResponseField name="data" type="object">
+  <Expandable>
+    <ResponseField name="supported" type="boolean | null">Whether the market accepts further collateral tokens. `false` until its admin upgrades it. `null` when it could not be read.</ResponseField>
+    <ResponseField name="noticeDays" type="integer">Days between adding a token and its first loan: `7`.</ResponseField>
+    <ResponseField name="maxFurther" type="integer">How many tokens a desk takes besides its first: `31`.</ResponseField>
+    <ResponseField name="collateralTokens" type="array">
+      One object per token, the first token at index `0`.
+      <Expandable>
+        <ResponseField name="tokenAddress" type="string">Token contract, lowercased.</ResponseField>
+        <ResponseField name="name" type="string | null">Token name.</ResponseField>
+        <ResponseField name="symbol" type="string | null">Token symbol.</ResponseField>
+        <ResponseField name="isin" type="string | null">ISIN, when the token states one.</ResponseField>
+        <ResponseField name="decimals" type="integer | null">Token decimals.</ResponseField>
+        <ResponseField name="first" type="boolean">`true` for the token the desk was deployed with.</ResponseField>
+        <ResponseField name="oracleAddress" type="string | null">The price oracle of this token.</ResponseField>
+        <ResponseField name="adapterAddress" type="string | null">The adapter that holds or freezes this token. On a `CUSTODY` desk borrowers approve this address before they pledge.</ResponseField>
+        <ResponseField name="tradingVenueAddress" type="string | null">The auction venue of this token, or `null` when none is wired.</ResponseField>
+        <ResponseField name="externalOracleFeed" type="string | null">The external feed the oracle reads. Set on an `ORACLE` desk only.</ResponseField>
+        <ResponseField name="collateralFactor" type="string">Maximum loan to value for new borrowing against this token, in basis points. `"0"` means the token takes no new credit.</ResponseField>
+        <ResponseField name="liquidationThreshold" type="string">Loan to value at which a loan on this token becomes liquidatable, in basis points.</ResponseField>
+        <ResponseField name="liquidationBonus" type="string">Penalty on liquidated debt, in basis points. Write calls name the same value `liquidationPenalty`.</ResponseField>
+        <ResponseField name="maxTotalCollateral" type="string | null">Cap on the pledged amount of this token across the desk, in token units. `0.0` means uncapped.</ResponseField>
+        <ResponseField name="maxUserCollateral" type="string | null">Cap on the pledged amount of this token per borrower, in token units. `0.0` means uncapped.</ResponseField>
+        <ResponseField name="totalCollateral" type="string | null">Pledged now, in token units. `null` when it could not be read.</ResponseField>
+        <ResponseField name="price" type="string | null">Price of one whole token in the settlement asset. `null` when it could not be read.</ResponseField>
+        <ResponseField name="priceUpdatedAt" type="string | null">ISO time of the price. `null` when no price was published yet or it could not be read.</ResponseField>
+        <ResponseField name="priceStale" type="boolean | null">Whether the price is too old for loans and liquidations.</ResponseField>
+        <ResponseField name="signerAuthorized" type="boolean | null">Whether the registered wallet of your instance may publish this price. `null` when it could not be read. Lists that serve recorded terms, such as [List Markets](/endpoints/lending/list-markets), do not read it for a further token and answer `null` there.</ResponseField>
+        <ResponseField name="listed" type="boolean">`true`: only accepted tokens are in the list.</ResponseField>
+        <ResponseField name="open" type="boolean">Whether the notice period is over. Always `true` for the first token. A `collateralFactor` of `0` does not change it.</ResponseField>
+        <ResponseField name="opensAt" type="string | null">ISO time from which loans can use a further token. `null` for the first token.</ResponseField>
+        <ResponseField name="listedTxHash" type="string | null">The transaction that added the token. The deployment transaction for the first token.</ResponseField>
+      </Expandable>
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+When the network does not answer, the call returns the recorded tokens and terms, and the live fields `totalCollateral`, `price`, `priceUpdatedAt` and `priceStale` are `null`. When no further token is recorded either, the list could be incomplete, and the call answers `503 MARKET_STATE_UNAVAILABLE` instead.
+
+<RequestExample>
+```bash cURL
+curl "https://api.trusset.org/lending-external-securities-v2/api/markets/{marketId}/collateral-tokens" \
+  -H "X-API-Key: trusset_your_key_here"
+```
+```typescript TypeScript
+const res = await fetch(
+  `https://api.trusset.org/lending-external-securities-v2/api/markets/${marketId}/collateral-tokens`,
+  { headers: { 'X-API-Key': 'trusset_your_key_here' } }
+);
+const { data } = await res.json();
+const usable = data.collateralTokens.filter(t => t.open && t.collateralFactor !== '0');
+```
+</RequestExample>
+
+<ResponseExample>
+```json Response
+{
+  "success": true,
+  "data": {
+    "supported": true,
+    "noticeDays": 7,
+    "maxFurther": 31,
+    "collateralTokens": [
+      {
+        "tokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+        "name": "ACME Industrial Bond 2031",
+        "symbol": "ACME",
+        "isin": "DE000A2YN900",
+        "decimals": 18,
+        "first": true,
+        "oracleAddress": "0x3b25752c1459c5cf1b0bfcfdf0d56883c8047423",
+        "adapterAddress": "0x4d2b93f70e18c6a5d34b027fe95c81a6730d77ae",
+        "tradingVenueAddress": null,
+        "externalOracleFeed": null,
+        "collateralFactor": "7500",
+        "liquidationThreshold": "8500",
+        "liquidationBonus": "500",
+        "maxTotalCollateral": "0.0",
+        "maxUserCollateral": "0.0",
+        "totalCollateral": "4200.0",
+        "price": "104.82",
+        "priceUpdatedAt": "2026-10-12T08:00:12.000Z",
+        "priceStale": false,
+        "signerAuthorized": true,
+        "listed": true,
+        "open": true,
+        "opensAt": null,
+        "listedTxHash": "0x9f2c41d8b7e05a3164c2870fbd935e1a4c7802db6135ea9048f7c21b5d3ea41b"
+      },
+      {
+        "tokenAddress": "0x4edb883598e5dbd5b78810b0d084e4311e33e596",
+        "name": "Nordwind Green Bond 2032",
+        "symbol": "NORD32",
+        "isin": "DE000A4NRD35",
+        "decimals": 18,
+        "first": false,
+        "oracleAddress": "0x9441eb7760e0984b5beac1d34d7e55641136d2d7",
+        "adapterAddress": "0xd9af4e619b3db4a751cc80ea936c21761bcf0620",
+        "tradingVenueAddress": null,
+        "externalOracleFeed": null,
+        "collateralFactor": "7000",
+        "liquidationThreshold": "8000",
+        "liquidationBonus": "500",
+        "maxTotalCollateral": "10000.0",
+        "maxUserCollateral": "0.0",
+        "totalCollateral": "0.0",
+        "price": "98.4",
+        "priceUpdatedAt": "2026-10-12T09:14:24.000Z",
+        "priceStale": false,
+        "signerAuthorized": false,
+        "listed": true,
+        "open": false,
+        "opensAt": "2026-10-19T09:14:24.000Z",
+        "listedTxHash": "0x6227e99b453b78d093e5f6c96104abc3714830ea8ae4ba61d9823e80e96385f5"
+      }
+    ]
+  }
+}
+```
+</ResponseExample>
+
+## Error Codes
+
+| Code | HTTP | Cause |
+|---|---|---|
+| `MISSING_MARKET_ID` | `400` | `marketId` is longer than 100 characters |
+| `NO_MARKET_ADDRESS` | `400` | The market has no on-chain address recorded |
+| `AUTH_REQUIRED` | `401` | The API key does not name an instance |
+| `MARKET_NOT_FOUND` | `404` | No market with this ID on your instance. See [Market IDs](/endpoints/lending/list-markets#market-ids) |
+| `COLLATERAL_READ_FAILED` | `500` | The tokens could not be read and no more specific code applied |
+| `MARKET_STATE_UNAVAILABLE` | `503` | The tokens of the desk could not be read, so no list is given. Retry shortly |
+| `CHAIN_UNAVAILABLE` | `503` | The network did not answer. Retry shortly |
+| `SERVICE_UNAVAILABLE` | `503` | The market's records could not be reached. Retry shortly |

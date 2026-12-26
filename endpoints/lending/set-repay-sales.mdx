@@ -1,0 +1,180 @@
+---
+title: 'Set Repay Sales'
+api: 'POST /lending-external-securities-v2/api/liquidations/{marketId}/repay-sales'
+description: 'Switch repaying with collateral on or off for a market'
+---
+
+Builds the `setRepaySales` transaction on the market's liquidation router, or confirms it with `txHash`. The router administrator signs, or a wallet with the `setRepaySales` [permission](/endpoints/lending/get-permissions). While it is on, a borrower can repay a loan by selling its collateral to the sale recipient, see [Repay with Collateral](/endpoints/lending/repay-with-collateral). Every router starts with it off.
+
+The switch alone sells nothing. The sale recipient also needs a live repay bid for the token, posted with [Set Repay Bid](/endpoints/lending/set-repay-bid), and the approval and balance behind it. On a market with several collateral tokens the switch covers all of them, and the bids decide which can be sold.
+
+Switching it off stops every such repayment at once. Open bids stay on the router and count again when it is switched back on.
+
+<Warning>
+  The sale recipient pays for repayments and for liquidations from the same allowance and balance. Before you switch it on, make sure that wallet can cover the repay budgets on top of what liquidations need. [Get Repay Sales](/endpoints/lending/get-repay-sales) reports both in `funding`.
+</Warning>
+
+## Path Parameters
+
+<ParamField path="marketId" type="string" required>The market's record ID, as `id` on [List Markets](/endpoints/lending/list-markets), not its contract address. See [Market IDs](/endpoints/lending/list-markets#market-ids).</ParamField>
+
+## Body Parameters
+
+<ParamField body="enabled" type="boolean">
+  `true` lets borrowers repay with collateral, `false` stops it. Required when building calldata.
+</ParamField>
+
+<ParamField body="signerAddress" type="string">
+  The router administrator that will sign. Omit it to check your instance's primary verified wallet. The wallet must hold `DEFAULT_ADMIN_ROLE` or the `setRepaySales` function permission on the router, or the call is refused with `ROUTER_ADMIN_ROLE_MISSING`.
+</ParamField>
+
+<ParamField body="txHash" type="string">
+  Hash of the mined transaction. Send it to confirm; `enabled` is then read from the router's `RepaySalesSet` event. Omit it to receive the calldata.
+</ParamField>
+
+## Response Fields
+
+The calldata response:
+
+<ResponseField name="data" type="object">
+  <Expandable>
+    <ResponseField name="action" type="string">`SIGN_TRANSACTION`.</ResponseField>
+    <ResponseField name="transaction" type="object">The `setRepaySales` call on the router, `{ to, data, chainId, value }`.</ResponseField>
+    <ResponseField name="functionName" type="string">`setRepaySales`.</ResponseField>
+    <ResponseField name="description" type="string">What the change does, in words.</ResponseField>
+    <ResponseField name="requiredRole" type="string">`DEFAULT_ADMIN_ROLE`.</ResponseField>
+    <ResponseField name="signer" type="string">The wallet that holds the role.</ResponseField>
+    <ResponseField name="heldBy" type="string">`PERMISSION` when `signer` passes through the `setRepaySales` function permission, with `permission` beside it. Absent otherwise.</ResponseField>
+    <ResponseField name="enabled" type="boolean">The setting requested.</ResponseField>
+    <ResponseField name="routerAddress" type="string">The router, lowercased.</ResponseField>
+    <ResponseField name="saleRecipient" type="string">The wallet that buys the collateral.</ResponseField>
+    <ResponseField name="settlementAsset" type="object">`{ address, symbol, decimals }` of the settlement token (stablecoin).</ResponseField>
+    <ResponseField name="funding" type="object">The money behind the bids, as on [Get Repay Sales](/endpoints/lending/get-repay-sales#response-fields).</ResponseField>
+    <ResponseField name="notes" type="string[]">Sentences to show the signer.</ResponseField>
+    <ResponseField name="warnings" type="array">`{ code, message }` entries when switching on. `DESK_UPGRADE_REQUIRED`: the market runs an older version, so nothing can be sold until its admin upgrades it. `NO_REPAY_BID`: the sale recipient has no live repay bid.</ResponseField>
+    <ResponseField name="confirmEndpoint" type="object">`{ endpoint, field, body }`: this route, `txHash` as the field.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+When the router already holds the requested setting, nothing is built. The answer carries `alreadySet: true`, `enabled`, `routerAddress`, `saleRecipient`, `settlementAsset`, `funding` and `notes`.
+
+The confirmed response carries `txHash`, `signedBy`, `routerAddress`, `enabled` as the transaction set it and `currentlyEnabled` as the router answers now. `repaySales` holds the full state of [Get Repay Sales](/endpoints/lending/get-repay-sales), or `null` when it could not be read. The change is written to the audit log as `LENDING_REPAY_SALES_SET`.
+
+<RequestExample>
+```bash cURL
+curl -X POST "https://api.trusset.org/lending-external-securities-v2/api/liquidations/{marketId}/repay-sales" \
+  -H "X-API-Key: trusset_your_key_here" \
+  -H "Content-Type: application/json" \
+  -d '{"enabled": true}'
+```
+```typescript TypeScript
+const url = `https://api.trusset.org/lending-external-securities-v2/api/liquidations/${marketId}/repay-sales`;
+const headers = { 'X-API-Key': 'trusset_your_key_here', 'Content-Type': 'application/json' };
+
+const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ enabled: true }) });
+const { success, data, error } = await res.json();
+if (!success) throw new Error(`${error.code}: ${error.message}`);
+
+if (!data.alreadySet) {
+  const tx = await routerAdminWallet.sendTransaction(data.transaction);
+  await tx.wait();
+  await fetch(url, { method: 'POST', headers, body: JSON.stringify({ txHash: tx.hash }) });
+}
+```
+</RequestExample>
+
+<ResponseExample>
+```json Calldata Response
+{
+  "success": true,
+  "data": {
+    "action": "SIGN_TRANSACTION",
+    "transaction": {
+      "to": "0x067a3feea46649adad8e31c33b3a4d8774b8d8cf",
+      "data": "0x...",
+      "chainId": 11155111,
+      "value": "0"
+    },
+    "functionName": "setRepaySales",
+    "description": "Let borrowers repay loans by selling collateral to the sale recipient",
+    "requiredRole": "DEFAULT_ADMIN_ROLE",
+    "signer": "0x1234f9a07c6b53d81e2a4f70c9b385d6014a7e52",
+    "enabled": true,
+    "routerAddress": "0x067a3feea46649adad8e31c33b3a4d8774b8d8cf",
+    "saleRecipient": "0x5a72e0b41d3f8c62079ae4b1d38f0c95261ba473",
+    "settlementAsset": {
+      "address": "0xb2144117a024963bf7fbcaad980602c4857fd91a",
+      "symbol": "EURC",
+      "decimals": 6
+    },
+    "funding": {
+      "repayBudgets": { "amount": "0.0", "raw": "0" },
+      "liquidationAllowance": { "amount": "400000.0", "raw": "400000000000" },
+      "requiredAllowance": { "amount": "400000.0", "raw": "400000000000" },
+      "allowance": { "amount": "400000.0", "raw": "400000000000" },
+      "balance": { "amount": "700000.0", "raw": "700000000000" },
+      "balanceShort": { "amount": "0.0", "raw": "0" },
+      "approvalRequired": false,
+      "message": "One wallet pays for repayments and for liquidations. Keep 0 EURC for repayments in it, plus what liquidations need."
+    },
+    "notes": [
+      "Repaying with collateral is off by default. The router administrator switches it on.",
+      "The wallet of the sale recipient buys the collateral of repayments and of liquidations.",
+      "One wallet pays for repayments and for liquidations. Keep 0 EURC for repayments in it, plus what liquidations need."
+    ],
+    "warnings": [
+      {
+        "code": "NO_REPAY_BID",
+        "message": "The sale recipient has no valid repay bid yet. Nothing can be sold until it posts one."
+      }
+    ],
+    "confirmEndpoint": {
+      "endpoint": "POST /lending-external-securities-v2/api/liquidations/cmssh7p1k0001cghxq2m4v8rz/repay-sales",
+      "field": "txHash",
+      "body": { "txHash": null }
+    }
+  }
+}
+```
+```json Confirmed Response (shortened)
+{
+  "success": true,
+  "data": {
+    "txHash": "0x7b3e9f1c5a2d8064e7b9c3f1a5d2e8604c7b9f3e1a5d8c2b6047e9f3a1c5d8b2",
+    "signedBy": "0x1234f9a07c6b53d81e2a4f70c9b385d6014a7e52",
+    "routerAddress": "0x067a3feea46649adad8e31c33b3a4d8774b8d8cf",
+    "enabled": true,
+    "currentlyEnabled": true,
+    "repaySales": {
+      "marketId": "cmssh7p1k0001cghxq2m4v8rz",
+      "enabled": true,
+      "available": true,
+      "code": null,
+      "reason": null
+    }
+  }
+}
+```
+</ResponseExample>
+
+## Error Codes
+
+| Code | HTTP | Cause |
+|---|---|---|
+| `VALIDATION_ERROR` | `400` | `enabled` is missing on the build call or not a boolean, or an address or hash is malformed |
+| `UNKNOWN_FIELD` | `400` | The body carries a field this route does not take. `details.unknownFields` names it |
+| `MISSING_MARKET_ID` | `400` | `marketId` is longer than 100 characters |
+| `NO_MARKET_ADDRESS` | `400` | The market has no on-chain address recorded |
+| `ROUTER_ADMIN_ROLE_MISSING` | `400` | The signer holds neither `DEFAULT_ADMIN_ROLE` nor the `setRepaySales` permission on the router |
+| `WALLET_NOT_CONFIGURED` | `400` | No `signerAddress` was sent and your instance has no verified wallet |
+| `TX_NOT_VERIFIED` | `400` | The confirmed transaction did not change this setting on the market's router |
+| `MARKET_NOT_FOUND` | `404` | No market with this ID on your instance. See [Market IDs](/endpoints/lending/list-markets#market-ids) |
+| `PERMISSION_INACTIVE` | `409` | The wallet holds the `setRepaySales` permission, but the router runs an implementation that does not honour it yet |
+| `ROUTER_UPGRADE_REQUIRED` | `409` | The liquidation router runs an older version without this setting. Its administrator upgrades it |
+| `INTERNAL_ERROR` | `500` | Unexpected failure. Retry, or contact support with the request ID |
+| `MARKET_STATE_UNAVAILABLE` | `503` | The settlement asset, the bids or the funds of the sale recipient could not be read. Nothing was built. Retry shortly |
+| `ROLE_UNVERIFIABLE` | `503` | The signer's role on the router could not be read. Retry shortly |
+| `ROUTER_UNREADABLE` | `503` | The router could not be read. Retry shortly |
+| `ROUTER_UNRESOLVED` | `503` | The market's liquidation router could not be read. Retry shortly |
+
+Confirming with `txHash` can also return any [transaction verification error](/endpoints/introduction#confirm-a-transaction).

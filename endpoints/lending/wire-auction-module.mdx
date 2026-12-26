@@ -21,12 +21,16 @@ The market must have a lender of record. A market still seeking one has no admin
 ## Body Parameters
 
 <ParamField body="moduleAddress" type="string">
-  Address of the venue you deployed from the first call's transaction. Omit it to receive that deployment transaction. The venue must name this market, because each venue is bound to exactly one market in its constructor.
+  Address of the venue you deployed from the first call's transaction. Omit it to receive that deployment transaction. The venue must name this market, because each venue is bound to exactly one market in its constructor. It must also sell the token of `tokenAddress` and read its price from that token's oracle.
+</ParamField>
+
+<ParamField body="tokenAddress" type="string">
+  The collateral token the venue sells. Defaults to the market's first token. On a credit desk with several collateral tokens, each token needs a venue of its own. Send the same token in both calls.
 </ParamField>
 
 ## Deploy the Venue
 
-Without `moduleAddress` the response is `SIGN_TRANSACTION` with a contract creation. `transaction` is `{ to: null, data, create: true }`. `data` is the venue's bytecode followed by its constructor arguments: this market, its collateral token, its settlement token (stablecoin) and its collateral scale. `to` is `null` and `create` is `true` to mark the creation. Unlike other writes it carries no `value` or `chainId`, so send it with a value of zero on the market's chain.
+Without `moduleAddress` the response is `SIGN_TRANSACTION` with a contract creation. `transaction` is `{ to: null, data, create: true }`. `data` is the venue's bytecode followed by its constructor arguments: this market, the collateral token, the market's settlement token (stablecoin) and the token's scale. `to` is `null` and `create` is `true` to mark the creation. Unlike other writes it carries no `value` or `chainId`, so send it with a value of zero on the market's chain.
 
 Any wallet can deploy it, because the venue gains standing only when the market admin binds it. Read the new address from the deployment receipt's contract address. There is no confirm call. The venue is not upgradeable, and a market that already names one is refused with `MODULE_ALREADY_SET`.
 
@@ -54,6 +58,7 @@ Passing a different `moduleAddress` replaces the market's venue. The market acce
 <ResponseField name="data" type="object">
   <Expandable>
     <ResponseField name="success" type="boolean">Nested inside `data`, always `true`.</ResponseField>
+    <ResponseField name="collateralTokenAddress" type="string">The token the venue sells, with `collateralTokenSymbol` and `collateralDecimals` beside it.</ResponseField>
     <ResponseField name="action" type="string">`SIGN_TRANSACTION` for the deployment, `SIGN_TRANSACTIONS` for the wiring legs.</ResponseField>
     <ResponseField name="transaction" type="object">The contract creation, `{ to: null, data, create: true }`. Returned without `moduleAddress`.</ResponseField>
     <ResponseField name="contractCreation" type="boolean">`true`. Returned without `moduleAddress`.</ResponseField>
@@ -128,6 +133,9 @@ const { data: wiring } = await wireRes.json();
     },
     "functionName": "deploySecurityAuctionModule",
     "contractCreation": true,
+    "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+    "collateralTokenSymbol": "ACME",
+    "collateralDecimals": 18,
     "description": "Deploy the per-market Dutch auction venue (non-upgradeable, bound to this market and its collateral scale). Confirm with the mined address, then request the wiring legs with moduleAddress.",
     "next": "POST the same endpoint again with moduleAddress set to the deployed contract to receive the wiring legs."
   }
@@ -139,6 +147,9 @@ const { data: wiring } = await wireRes.json();
   "data": {
     "success": true,
     "action": "SIGN_TRANSACTIONS",
+    "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+    "collateralTokenSymbol": "ACME",
+    "collateralDecimals": 18,
     "moduleAddress": "0x5c3e8a91d2f04b7e6a1c9d38f0b2e47a6d15c8e3",
     "steps": [
       {
@@ -151,7 +162,7 @@ const { data: wiring } = await wireRes.json();
       },
       {
         "key": "authorizeModuleOnRouter",
-        "to": "0x3f9b2d7e41a8c05e6d1b94f7a2c8e03d5b6a9f14",
+        "to": "0x067a3feea46649adad8e31c33b3a4d8774b8d8cf",
         "data": "0x...",
         "description": "Authorize the venue on the liquidation router so expiry remainders can hand off (requires router DEFAULT_ADMIN_ROLE)",
         "chainId": 11155111,
@@ -159,7 +170,7 @@ const { data: wiring } = await wireRes.json();
       },
       {
         "key": "authorizeVenueOnToken",
-        "to": "0x4a7c2e9d1b5f83a06c4e8d2b7f1a93c5e0d6b842",
+        "to": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
         "data": "0x...",
         "description": "Allow-list the auction venue 0x5c3e8a...15c8e3 on the collateral token so it can hold collateral (requires the token's compliance admin); without it every realization reverts inside the token when seized collateral is delivered to the venue",
         "chainId": 11155111,
@@ -199,12 +210,15 @@ const { data: wiring } = await wireRes.json();
 | Code | HTTP | Cause |
 |---|---|---|
 | `MISSING_MARKET_ID` | `400` | The market ID is longer than 100 characters |
-| `VALIDATION_ERROR` | `400` | `moduleAddress` is not a valid address |
+| `VALIDATION_ERROR` | `400` | `moduleAddress` or `tokenAddress` is not a valid address |
 | `AUCTION_UNSUPPORTED_PRICE_SOURCE` | `400` | The market prices from a `MARKET` source |
 | `AUCTION_UNSUPPORTED_NETWORK` | `400` | The collateral is a Polymesh asset. An auction venue cannot hold one |
 | `MODULE_MARKET_MISMATCH` | `400` | The contract at `moduleAddress` does not name this market, or could not be read as a venue |
+| `MODULE_TOKEN_MISMATCH` | `400` | The venue at `moduleAddress` sells another token than the one named. Every collateral token needs its own venue |
+| `MODULE_ORACLE_MISMATCH` | `400` | The venue does not read its price from the token's own oracle, so the market would refuse it. Applies to the first token too. Deploy a new venue for this token |
+| `COLLATERAL_NOT_LISTED` | `404` | `tokenAddress` is not a collateral token of this market |
 | `MARKET_NOT_FOUND` | `404` | No market with this ID on your instance |
 | `MARKET_PENDING_CURATOR` | `409` | The market has no lender of record yet, so nobody could sign the binding |
-| `MODULE_ALREADY_SET` | `409` | `moduleAddress` was omitted but the market already names a venue. Pass it to re-run the authorization legs |
+| `MODULE_ALREADY_SET` | `409` | `moduleAddress` was omitted but the market already names a venue for this token. Pass it to re-run the authorization legs |
 | `ROUTER_UNRESOLVED` | `503` | The market's liquidation router could not be resolved. Retry shortly |
-| `MARKET_STATE_UNAVAILABLE` | `503` | The market's price source could not be read, so nothing was built. Retry shortly |
+| `MARKET_STATE_UNAVAILABLE` | `503` | The market's price source, the kind of venue it needs, or the token or oracle of the venue could not be read, so nothing was built. Retry shortly |

@@ -1,9 +1,9 @@
 ---
 title: "Markets"
-description: "Deploy, read, configure and upgrade lending markets with the SDK"
+description: "Deploy, read, configure and upgrade credit desks with the SDK"
 ---
 
-A market lends one settlement token (stablecoin) against one collateral token. The API calls it `borrowAsset`. Each market has two identifiers: `marketId`, the record ID your instance keeps, and `marketAddress`, the contract. Every method on `trusset.lending.markets` that names a market takes the `marketId`, and sending a contract address in its place throws a `ValidationError` before any request.
+A market lends one settlement token (stablecoin), which the API calls `borrowAsset`, against one or several collateral tokens. Every loan stands on exactly one of them. Each market has two identifiers: `marketId`, the record ID your instance keeps, and `marketAddress`, the contract. Every method on `trusset.lending.markets` that names a market takes the `marketId`, and sending a contract address in its place throws a `ValidationError` before any request.
 
 Every write on this page takes the three call shapes of the [signing model](/sdk/lending/signing): no options to prepare, `{ signer }` to sign and confirm, `{ txHash }` to confirm a transaction you broadcast yourself.
 
@@ -19,7 +19,7 @@ for (const market of markets) {
 }
 ```
 
-`get` returns one market with its record, its on-chain state, its oracle status and its wiring. A section the API could not read is listed in `errors` and left `null`, so a missing section means unknown, not empty. When the chain read fails, `onChain.isOnChain` is `false`, the figures are zero and `readFailed` is `true`. Treat those zeros as an outage.
+`get` returns one market with its record, its on-chain state, its oracle status and its wiring. A section the API could not read is listed in `errors` and left `null`, so a missing section means unknown, not empty. `collateralTokens` lists every collateral token with its terms, and `null` there means the list could not be read. When the chain read fails, `onChain.isOnChain` is `false`, the figures are zero and `readFailed` is `true`. Treat those zeros as an outage.
 
 ```typescript
 const market = await trusset.lending.markets.get(marketId)
@@ -29,7 +29,16 @@ const quote = await trusset.lending.markets.maxBorrow(marketId, '1000')
 console.log(market.curator, market.errors, config?.liquidationThreshold, quote.maxBorrow, quote.isStale)
 ```
 
-`maxBorrow` takes a collateral amount as a decimal string, parsed at the collateral token's decimals, and returns the most the market lends against it in the borrow asset. The quote is the collateral bound alone: it does not check pool liquidity, supply caps or the minimum borrow. `isStale: true` means the oracle price is older than its `maxPriceAge`. A stale price blocks opening loans, drawing more, withdrawing collateral against open debt and liquidating. Repayment never waits on a price.
+`maxBorrow` takes a collateral amount as a decimal string, parsed at the collateral token's decimals, and returns the most the market lends against it in the borrow asset. The quote is the collateral bound alone: it does not check pool liquidity, supply caps or the minimum borrow. `isStale: true` means the oracle price is older than its `maxPriceAge`. A stale price blocks opening loans, drawing more, withdrawing collateral against open debt and liquidating. Repayment in the settlement token never waits on a price.
+
+Terms, caps and prices belong to one collateral token. Without a token, `config`, `supplyCaps`, `maxBorrow`, `configurationStatus`, `priceHalt` and `thresholdCooldown` answer for the first token of the market. Name another one with `tokenAddress`:
+
+```typescript
+const terms = await trusset.lending.markets.config(marketId, { tokenAddress: secondToken })
+const second = await trusset.lending.markets.maxBorrow(marketId, '1000', { tokenAddress: secondToken })
+
+console.log(terms?.collateralFactor, second.maxBorrow)
+```
 
 Further reads cover the pool over time:
 
@@ -66,7 +75,7 @@ await writeFile(statement.filename ?? 'lifecycle-statement.pdf', statement.bytes
 
 ## Prepare a deployment
 
-Three reads come before a deployment. `deploymentOptions` returns what the factory accepts today: price sources, rate and term ranges, the fixed fee shares, the identity gate rules and your whitelists. `borrowAssets` returns the settlement tokens Trusset curates for your network. Any ERC-20 with 6 to 18 decimals is accepted as well, and a custom one you deploy with is saved to your instance.
+Three reads come before a deployment. `deploymentOptions` returns what the factory accepts today: price sources, rate and term ranges, the fixed fee shares, the identity gate rules and your whitelists. `borrowAssets` returns the settlement tokens Trusset curates for your network, at most one of them marked `isDefault`. Any ERC-20 with 6 to 18 decimals is accepted as well, and a custom one you deploy with is saved to your instance.
 
 ```typescript
 const options = await trusset.lending.markets.deploymentOptions()
@@ -108,6 +117,8 @@ const deployed = await trusset.lending.markets.deploy({
 console.log(deployed.market.id, deployed.market.marketAddress, deployed.configurationSteps, deployed.transactions)
 ```
 
+This call names no `borrowAssetAddress`, so the market settles in the network's default euro stablecoin, the asset `borrowAssets` marks `isDefault`. Pass the address of another token, such as USDC, to lend in that currency. A network without a euro stablecoin has no default, and the API refuses the call with `BORROW_ASSET_REQUIRED`. Name the token there. When you confirm with `{ txHash }` the field is optional, and the settlement token is read from the deployed market.
+
 Here `walletAddress` is the wallet nominated as lender of record. The market is born seeking a lender of record: it names no admin, no issuer and no collateral agent until a candidate adopts it. `openToAnyCurator: true` also offers it to approved lenders of record beyond the candidates.
 
 `mode` decides how collateral is held. `FREEZE`, the reference model, locks tokens in the borrower's own wallet through the ERC-3643 agent surface. `CUSTODY` escrows them in the adapter, which is structurally a fiduciary transfer rather than a pledge. It is outside the reference configuration, and the factory refuses it for some tokens with `CUSTODY_MODE_EXCLUDED`. Neither `mode`, `priceSource` nor `borrowAssetAddress` can change after deployment.
@@ -121,6 +132,34 @@ The SDK checks the request before sending it:
 - `candidates` holds at most 20 addresses, and `termGracePeriodDays` needs `maxLoanDurationDays` or `terminalDueDate`.
 - `operatorShareBps` is refused. Every market pays the fixed operator and distributor shares the factory sets.
 - `payouts` needs `mode: 'CUSTODY'`, and `source` and `claimFunction` go together. `claimFunction` takes nothing or one address.
+- Each entry of `furtherCollateral` needs `collateralFactor`, `liquidationThreshold` and `liquidationPenalty`, and names a token once.
+
+### Deploy with several collateral tokens
+
+`furtherCollateral` names the tokens the market accepts beside `collateralTokenAddress`. Each one carries its own risk terms and its own price. A token on `NAV`, `MARKET` or `FIXED` takes `initialPrice`, and one on `ORACLE` takes `oracleAddress`.
+
+```typescript
+const deployed = await trusset.lending.markets.deploy({
+  collateralTokenAddress: tokenAddress,
+  mode: 'CUSTODY',
+  priceSource: 'NAV',
+  initialPrice: '104.82',
+  candidates: [walletAddress],
+  furtherCollateral: [{
+    tokenAddress: secondToken,
+    initialPrice: '100',
+    collateralFactor: 6000,
+    liquidationThreshold: 7500,
+    liquidationPenalty: 500,
+  }],
+}, { signer: deployer })
+
+console.log(deployed.collateralSetup)
+```
+
+`deploymentOptions().multiCollateral` carries the limits: `maxPerCreation` further tokens in one deployment, `maxPerCreationWithPayouts` when one token passes payouts through, and `maxFurther` over the life of the market. `supported: false` means the factory on this network deploys markets with one token only. `collateralSetup` lists the wiring each token still needs.
+
+### Review before signing
 
 To review the transaction before a wallet signs it, prepare first. The prepared response carries the exact bytes being attested in `assetData.canonicalJson`, the fee shares and, on a `FIXED` market, `warnings` to show the signer. Confirm with the hash once it mines.
 
@@ -135,7 +174,7 @@ await tx.wait(1)
 const recorded = await trusset.lending.markets.deploy({ collateralTokenAddress: prepared.collateralTokenAddress }, { txHash: tx.hash })
 ```
 
-A second market for the same token, mode and borrow asset is refused with `MARKET_EXISTS`, and a token without a published profile with `TOKEN_PROFILE_REQUIRED`. The [Deploy Market](/endpoints/lending/deploy-market#error-codes) reference lists every refusal.
+A second market for the same first token, mode and borrow asset is refused with `MARKET_EXISTS`, and a token without a published profile with `TOKEN_PROFILE_REQUIRED`. The [Deploy Market](/endpoints/lending/deploy-market#error-codes) reference lists every refusal.
 
 ## Run the setup steps
 
@@ -172,7 +211,61 @@ if (step) {
 }
 ```
 
+Every further collateral token has its own wiring. `configurationStatus(marketId, { tokenAddress })` answers for one token, and `tokenAddress` in the `configure` input selects it:
+
+```typescript
+await trusset.lending.markets.configure(marketId, { action: 'authorizeAdapterOnToken', tokenAddress: secondToken }, { signer: tokenAgent })
+```
+
+`setupSteps` lists the open steps of further tokens at the end. They carry `action`, `tokenAddress` and `tokenSymbol`, and a `key` that joins action and token. They have no calldata there, so pass `action` and `tokenAddress` to `configure`. A step with `readFailed` could not be read. `fullyConfigured` stays `false` until the steps of every token are done.
+
+```typescript
+const { steps } = await trusset.lending.markets.setupSteps(marketId)
+for (const step of steps) {
+  if (step.tokenAddress && !step.done) console.log(step.tokenSymbol, step.action, step.requiredRole, step.readFailed ?? false)
+}
+```
+
 A step already complete on chain comes back with nothing to sign, and the signed call then returns with an empty `transactions`. A build that says `SIGN_TRANSACTION` but carries no transaction the SDK can sign never counts as complete: the call throws `UNSIGNABLE_PLAN` and signs nothing. The three `verify*AsHolder` actions can answer with a holder onboarding plan instead: an identity deployment, claim signatures and registrations on the token's registry. The SDK refuses to run that plan with a signer. Prepare it without one, run it from the onboarding wallet, and confirm the registration with `{ txHash }`. A `SIGN_CLAIMS` message names its scheme: `eip191` signs the personal message over `messageHash`; `eip712` (the newest T-REX registries) signs the message's `typedData` and carries an `issuedAt`, which each `claimSignatures` entry sends back, because the claim is rebuilt from it. See [Registering a holder from your own wallet](/endpoints/lending/configure-market#registering-a-holder-from-your-own-wallet).
+
+## Add, change and remove collateral tokens
+
+`collateralTokens` lists the tokens of a market. The entry with `first: true` is the token the market was deployed with.
+
+```typescript
+const { collateralTokens } = await trusset.lending.markets.collateralTokens(marketId)
+
+for (const token of collateralTokens) console.log(token.first, token.tokenAddress, token.collateralFactor, token.liquidationThreshold, token.opensAt)
+```
+
+`addCollateralToken` lists a further token with its own oracle. The market admin signs in person: a [function permission](/sdk/lending/permissions) is not enough. The token opens for loans after a notice of 7 days, at `opensAt`, and a loan on it before that answers `COLLATERAL_NOT_OPEN`. A market without a lender of record answers `MARKET_PENDING_CURATOR`. Name its tokens in `furtherCollateral` at deployment, where they have no notice.
+
+```typescript
+const added = await trusset.lending.markets.addCollateralToken(marketId, {
+  tokenAddress: secondToken,
+  initialPrice: '100',
+  collateralFactor: 6000,
+  liquidationThreshold: 7500,
+  liquidationPenalty: 500,
+  oracleOwner: walletAddress,
+  priceSigner: walletAddress,
+}, { signer: admin })
+
+console.log(added.collateralToken.opensAt, added.setup?.configurationSteps)
+```
+
+The token still needs its wiring. Run the steps in `setup` with `configure` and `tokenAddress`, as in [Run the setup steps](#run-the-setup-steps).
+
+`updateCollateralToken` changes the terms you name and keeps the others. `collateralFactor: 0` closes the token to new credit, and its open loans run on. The wallet holding `ISSUER_ROLE` signs. `removeCollateralToken` takes a token off the list, signed by the market admin.
+
+```typescript
+await trusset.lending.markets.updateCollateralToken(marketId, { tokenAddress: secondToken, collateralFactor: 0 }, { signer: issuer })
+await trusset.lending.markets.removeCollateralToken(marketId, { tokenAddress: secondToken }, { signer: admin })
+```
+
+A token that still backs a loan or a liquidation is refused with `COLLATERAL_IN_USE`. The first token cannot be removed and answers `FIRST_COLLATERAL_TOKEN`. A market or router on an older implementation answers `DESK_UPGRADE_REQUIRED` or `ROUTER_UPGRADE_REQUIRED` until it is [upgraded](#upgrade-a-market).
+
+`liquidationPenalty` in an input is the value a read returns as `liquidationBonus`.
 
 ## Change the risk configuration
 
@@ -180,7 +273,7 @@ A step already complete on chain comes back with nothing to sign, and the signed
   Lowering `liquidationThreshold` makes loans liquidatable that were healthy a moment earlier. While a loan or a liquidation is open, the contract caps each change at 10 percentage points per call.
 </Warning>
 
-`updateConfig` writes the whole risk configuration. Every field is required on every call, so read the current values, change what you need and send all twelve back. The wallet holding `ISSUER_ROLE` signs, which is the issuer the lender of record named at adoption.
+`updateConfig` writes the risk configuration of the market and the terms of its first collateral token. The terms of a further token change with [`updateCollateralToken`](#add-change-and-remove-collateral-tokens). Every field is required on every call, so read the current values, change what you need and send all twelve back. The wallet holding `ISSUER_ROLE` signs, which is the issuer the lender of record named at adoption.
 
 ```typescript
 const current = await trusset.lending.markets.config(marketId)
@@ -276,9 +369,10 @@ if (isGuardian && halt.canHaltNow) {
 await trusset.lending.markets.setPaused(marketId, true, { signer: guardian })
 ```
 
+The halt covers the oracle of the first collateral token. Pass `tokenAddress` to `priceHalt` and `setPriceHalt` for another one.
+
 With a signer, both writes send the signer's address with the build, so the API refuses a wallet without the role (`NOT_GUARDIAN`, `NOT_ADMIN`) before anything is signed. A lift is signed by the oracle owner the build names. `thresholdCooldown` reads whether the liquidation threshold can move now: while debt is outstanding it moves at most once every 24 hours.
 
-## Methods and endpoints
 ## Methods and endpoints
 
 | Method | Endpoint |
@@ -302,6 +396,10 @@ With a signer, both writes send the signer's address with the build, so the API 
 | `configurationStatus` | [Get Configuration Status](/endpoints/lending/get-configuration-status) |
 | `setupSteps` | [Get Setup Steps](/endpoints/lending/get-setup-steps) |
 | `configure` | [Configure Market](/endpoints/lending/configure-market), [Confirm Configuration](/endpoints/lending/confirm-configuration) |
+| `collateralTokens` | [List Collateral Tokens](/endpoints/lending/list-collateral-tokens) |
+| `addCollateralToken` | [Add Collateral Token](/endpoints/lending/add-collateral-token) |
+| `updateCollateralToken` | [Update Collateral Token](/endpoints/lending/update-collateral-token) |
+| `removeCollateralToken` | [Remove Collateral Token](/endpoints/lending/remove-collateral-token) |
 | `updateConfig` | [Update Config](/endpoints/lending/update-config) |
 | `identityGates` | [Get Identity Gates](/endpoints/lending/get-identity-gates) |
 | `setIdentityGates` | [Set Identity Gates](/endpoints/lending/set-identity-gates) |

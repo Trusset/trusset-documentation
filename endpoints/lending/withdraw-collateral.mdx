@@ -10,9 +10,11 @@ Removes collateral from a loan while leaving it open. Only the loan's borrower c
   A `CUSTODY` withdrawal the collateral token refuses does not revert. The adapter escrows the balance instead, so the borrower signs a transaction that confirms and delivers nothing. When that is the case, or when the token's verdict cannot be read, the response carries `collateralRelease` and `warning`. Surface them to the borrower before they sign.
 </Warning>
 
-The API applies a stricter bound than the contract. It refuses a withdrawal that would leave the debt above what the remaining collateral supports at the market's collateral factor, the limit a new borrow faces. A withdrawal between that limit and the liquidation threshold is refused here with `WOULD_BREACH_HEALTH_FACTOR`, although the contract would accept it.
+A withdrawal is judged by the liquidation threshold of the loan's token, not by its collateral factor, the limit of new credit. The API refuses one that would push the health factor below 1.0 with `WOULD_BREACH_HEALTH_FACTOR`, the same bound the contract applies.
 
 Single transaction in both modes.
+
+On a credit desk with several collateral tokens, `amount` is read in the loan's own token, and a `signedPrice` must be signed for that token.
 
 Withdrawing all the collateral of a loan that owes nothing is built as `closeLoan` instead of `withdrawCollateral`. It releases the same collateral and also closes the loan, which a plain withdrawal would leave open on the market with nothing in it. The response then carries `functionName: "closeLoan"`, `closesLoan: true` and a `warning` saying so. Confirm the hash on this route or on [Close Loan](/endpoints/lending/close-loan): the confirm answers `closedLoan: true` with `collateralReturned` and `collateralReturnEscrowed`.
 
@@ -51,6 +53,7 @@ Withdrawing all the collateral of a loan that owes nothing is built as `closeLoa
     <ResponseField name="action" type="string">`SIGN_TRANSACTION` when `txHash` is omitted.</ResponseField>
     <ResponseField name="transaction" type="object">Unsigned transaction, `{ to, data, value, chainId }`, for the `withdrawCollateral` call. Returned when `txHash` is omitted.</ResponseField>
     <ResponseField name="functionName" type="string">`withdrawCollateral`, or `closeLoan` when the withdrawal takes all the collateral of a loan that owes nothing. Returned when `txHash` is omitted.</ResponseField>
+    <ResponseField name="collateralTokenAddress" type="string">The token the loan is secured with, with `collateralTokenSymbol` and `collateralDecimals` beside it.</ResponseField>
     <ResponseField name="closesLoan" type="boolean">`true` when the transaction is built as `closeLoan`. Present only then.</ResponseField>
     <ResponseField name="collateralRelease" type="object">Present on a `CUSTODY` market when the collateral token would refuse to return the collateral to the borrower, or when its verdict cannot be read before signing. The withdrawal still succeeds, and the borrower reclaims an escrowed balance through [Claim Escrowed Collateral](/endpoints/lending/claim-escrowed-collateral).</ResponseField>
     <ResponseField name="warning" type="string">Human-readable form of `collateralRelease`, present alongside it, and the note that the withdrawal closes the loan when `closesLoan` is `true`.</ResponseField>
@@ -122,6 +125,9 @@ const { data: result } = await confirmed.json();
       "chainId": 11155111
     },
     "functionName": "withdrawCollateral",
+    "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+    "collateralTokenSymbol": "ACME",
+    "collateralDecimals": 18,
     "confirmWith": {
       "endpoint": "POST /lending-external-securities-v2/api/positions/cmssh7p1k0001cghxq2m4v8rz/withdraw-collateral",
       "field": "txHash",
@@ -136,7 +142,10 @@ const { data: result } = await confirmed.json();
   "data": {
     "txHash": "0x2d6f8b0a4c1e3957b9d1f3a5c7e9b0d2f4a6c8e1b3d5f7a9c2e4b6d8f0a1c3e5",
     "loanId": "5",
-    "amount": "100.0"
+    "amount": "100.0",
+    "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+    "collateralTokenSymbol": "ACME",
+    "collateralDecimals": 18
   }
 }
 ```
@@ -147,6 +156,9 @@ const { data: result } = await confirmed.json();
     "txHash": "0x2d6f8b0a4c1e3957b9d1f3a5c7e9b0d2f4a6c8e1b3d5f7a9c2e4b6d8f0a1c3e5",
     "loanId": "5",
     "amount": "100.0",
+    "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+    "collateralTokenSymbol": "ACME",
+    "collateralDecimals": 18,
     "escrowed": true,
     "escrowedAmount": "100.0",
     "delivered": false,
@@ -168,7 +180,7 @@ const { data: result } = await confirmed.json();
 | `LOAN_NOT_ACTIVE` | `400` | The loan is closed and can no longer be modified |
 | `INSUFFICIENT_COLLATERAL` | `400` | `amount` exceeds the collateral the loan holds |
 | `COLLATERAL_GRANULARITY_MISMATCH` | `400` | `amount` is not a whole multiple of the collateral token's ERC-1400 granularity, so the token would refuse the transfer. The message names the nearest amounts that are |
-| `WOULD_BREACH_HEALTH_FACTOR` | `400` | The remaining collateral would support less than the loan's outstanding debt at the market's collateral factor, priced at the signed price when a `signedPrice` is supplied |
+| `WOULD_BREACH_HEALTH_FACTOR` | `400` | The remaining collateral would cover less than the loan's outstanding debt at the token's liquidation threshold, priced at the signed price when a `signedPrice` is supplied |
 | `PRICE_STALE` | `400` | The loan carries debt and the price is older than the oracle's staleness window. On an attested market, push a price with [Sync Oracle Price](/endpoints/lending/sync-oracle) or supply a `signedPrice`. On an external-feed market, wait for the feed to publish |
 | `INVALID_SIGNED_PRICE` | `400` | The `signedPrice` is malformed, expired, dated in the future or older than the oracle's price age window, or it was signed by a wallet that is not an authorized signer on the market's oracle, which `details.signer` then names. Sign a fresh quote with [Sign Price](/endpoints/lending/sign-price) |
 | `PRICE_DEVIATION_TOO_LARGE` | `400` | The `signedPrice` moves further from the oracle's current price than its `maxDeviationBps` allows |

@@ -40,8 +40,10 @@ One on-chain market can be recorded by several instances: the one that deployed 
         <ResponseField name="txType" type="string">Action type. See the tables below.</ResponseField>
         <ResponseField name="userAddress" type="string">Usually the address that sent the transaction, lowercased. Vault rows record the vault, and a placeholder such as `system` stands in where no address was known.</ResponseField>
         <ResponseField name="amount" type="string">Amount as a decimal string, in the unit the tables below give for its type.</ResponseField>
+        <ResponseField name="collateralTokenAddress" type="string">The collateral token of the row, with `collateralTokenSymbol` and `collateralDecimals` beside it. A row about no particular token, such as a deposit of liquidity, names the first token of the market. On a credit desk with several collateral tokens, a row about a further token also carries `collateralTokenName`. The symbol and the decimals are `null` when the token is not on record.</ResponseField>
+        <ResponseField name="tokenAddress" type="string">The token as the row was recorded: the address of a further collateral token, or null for the first token and for rows about no particular token. Read `collateralTokenAddress` instead.</ResponseField>
         <ResponseField name="txHash" type="string">Transaction hash.</ResponseField>
-        <ResponseField name="details" type="object">Extra facts about the row, or null. An `IDENTITY_GATES_SET` row carries the registers it set as `borrowerRegistry` and `providerRegistry`, the registers it replaced as `previousBorrowerRegistry` and `previousProviderRegistry` when they could be read, and `blockNumber`. Addresses are lowercased, and a side without a register is null. An `ESCROW_CLAIMED` row carries the whole claim as `escrowClaimedTotal` and its `blockNumber`.</ResponseField>
+        <ResponseField name="details" type="object">Extra facts about the row, or null. An `IDENTITY_GATES_SET` row carries the registers it set as `borrowerRegistry` and `providerRegistry`, the registers it replaced as `previousBorrowerRegistry` and `previousProviderRegistry` when they could be read, and `blockNumber`. Addresses are lowercased, and a side without a register is null. An `ESCROW_CLAIMED` row carries the whole claim as `escrowClaimedTotal` and its `blockNumber`. For a `REPAY_WITH_COLLATERAL` row see [Repayment with collateral](#repayment-with-collateral).</ResponseField>
         <ResponseField name="timestamp" type="string">ISO 8601 timestamp. Rows first stamped with the server clock are moved to the block time when the page is read.</ResponseField>
         <ResponseField name="recordedByThisInstance" type="boolean">Whether your instance wrote this row.</ResponseField>
       </Expandable>
@@ -68,6 +70,7 @@ Amounts are in the borrow asset unless the table says otherwise.
 | `OPEN_FEE` | The market charged an open fee on that borrow | The fee |
 | `REPAY` | Debt is repaid | The amount repaid |
 | `REPAY_FEE` | The market charged a repay fee | The fee |
+| `REPAY_WITH_COLLATERAL` | The borrower [sells collateral to repay](/endpoints/lending/repay-with-collateral) the loan | Collateral units sold. The repaid amount is in `details` |
 | `COLLATERAL_ADDED` | Collateral is posted to an existing loan | Collateral units |
 | `COLLATERAL_WITHDRAWN` | Collateral is released to the borrower | Collateral units |
 | `COLLATERAL_ESCROWED` | A release was refused by the collateral token and held by the custody adapter | Collateral units |
@@ -88,8 +91,8 @@ Amounts are in the borrow asset unless the table says otherwise.
 | `COLLATERAL_RETURNED` | The router returns collateral to the borrower | Collateral units |
 | `LIQUIDATION_REOPENED` | A liquidation is reopened | `0` |
 | `LIQUIDATION_WRITTEN_OFF` | A liquidation is written off | `0` |
-| `SURPLUS_RETURNED` | Proceeds above the debt are paid to the borrower | The surplus |
-| `SURPLUS_ESCROWED` | That payment was blocked and the surplus held for the borrower | The surplus |
+| `SURPLUS_RETURNED` | Liquidation proceeds left once the loan owes nothing are paid to the borrower | The surplus |
+| `SURPLUS_ESCROWED` | That payment was blocked and the surplus escrowed for the borrower | The surplus |
 | `SURPLUS_CLAIMED` | The borrower claims an escrowed surplus | The surplus |
 
 **Pool, fees and administration**
@@ -104,7 +107,7 @@ Amounts are in the borrow asset unless the table says otherwise.
 | `INFRASTRUCTURE_FEES_SWEPT` | Infrastructure fees are swept to Trusset | The amount swept |
 | `INSURANCE_TOPUP` | A transfer to the insurance fund is recorded | The amount |
 | `INSURANCE_TOPUP_BOOKED` | A top-up the insurance fund booked as a deposit is recorded | The amount |
-| `ORACLE_SYNC` | A price is pushed on-chain | The new price |
+| `ORACLE_SYNC` | A price is pushed on-chain for the token the row names | The new price |
 | `CURATOR_ACCEPTED` | A lender of record takes the market | `0` |
 | `CONFIGURATION` | A configuration transaction is confirmed | `0` |
 | `IDENTITY_GATES_SET` | The identity registers are changed | `0` |
@@ -119,6 +122,25 @@ Amounts are in the borrow asset unless the table says otherwise.
 | `LOAN_APPROVAL_REVOKED` | An approval is revoked. `details` carries `borrower` and `loanId` | `0` |
 | `LOAN_APPROVALS_REVOKED_ALL` | Every approval of the market is revoked at once | `0` |
 | `CONTROLLER_TRANSFER_COMPLETE` | A controller transfer completes | `0` |
+
+### Repayment with collateral
+
+One sale is one row. No `REPAY` row is written beside it. Its `details` carries these fields, with amounts in the borrow asset:
+
+| Field | Meaning |
+|---|---|
+| `loanId` | The on-chain loan ID |
+| `logIndex` | Position of the sale in the transaction. It tells several sales in one transaction apart |
+| `proceeds` | What the sale recipient paid |
+| `surplus` | The part of the proceeds above the debt, `0.0` when there is none |
+| `principalRepaid`, `interestPaid` | What the proceeds repaid |
+| `repayFee` | The repay fee, only when the market charged one |
+| `buyer` | The sale recipient, only when the receipt names it |
+| `surplusToBorrower` | What the borrower received. Only when it differs from `surplus`, because the loan [was liquidated before](/endpoints/lending/repay-with-collateral#when-the-loan-was-liquidated-before) |
+| `surplusHeld` | What the credit desk held for the loan after the sale, because the sale of an earlier liquidation was open. Absent when none |
+| `writeOffRecovered` | What the proceeds paid of the amounts earlier liquidations of the loan still lacked. Absent when none |
+| `surplusEscrowed` | `true` when the payment to the borrower was blocked and the market escrowed it. Absent otherwise |
+| `loanClosed` | `true` when the sale repaid the whole debt and closed the loan. Absent otherwise |
 
 <RequestExample>
 ```bash cURL
@@ -149,22 +171,56 @@ const loanRows = data.transactions.filter((t) => t.positionId !== null);
         "txType": "ORACLE_SYNC",
         "userAddress": "0x4e91a7c05d3b62f18a0c94e7db2358f1c60a4e93",
         "amount": "104.82",
+        "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+        "collateralTokenSymbol": "ACME",
+        "collateralDecimals": 18,
+        "tokenAddress": null,
         "txHash": "0x3d1f7a9c2e5b80146fd2a3c9e7b5d1f08a6c4e2b9d7f1a3c5e8b0d2f4a6c8e1b",
         "details": null,
-        "timestamp": "2026-09-25T11:30:00.000Z",
+        "timestamp": "2026-10-25T11:30:00.000Z",
+        "recordedByThisInstance": true
+      },
+      {
+        "id": "rwc_4b1f7d2c9a63e8051d7c2f9b",
+        "marketId": "cmssh7p1k0001cghxq2m4v8rz",
+        "positionId": "cmv1k2p3q0004s2mfb7xw9r5t",
+        "onChainLoanId": "42",
+        "txType": "REPAY_WITH_COLLATERAL",
+        "userAddress": "0xabc7f1093d5e26b804a1c3f78de025916b47c0d3",
+        "amount": "100.0",
+        "collateralTokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+        "collateralTokenSymbol": "ACME",
+        "collateralDecimals": 18,
+        "tokenAddress": null,
+        "txHash": "0x6d2f8a1c4e7b9305d8c1f6a2e4b7093c5f1d8e6a2b4c7f90e3d5a8b1c6f24e79",
+        "details": {
+          "loanId": "42",
+          "logIndex": 21,
+          "proceeds": "10377.18",
+          "surplus": "0.0",
+          "principalRepaid": "10251.78",
+          "interestPaid": "125.4",
+          "buyer": "0x5a72e0b41d3f8c62079ae4b1d38f0c95261ba473"
+        },
+        "timestamp": "2026-10-25T10:42:12.000Z",
         "recordedByThisInstance": true
       },
       {
         "id": "cmt09x2f10002cghx8k4n6p3q",
         "marketId": "cmssh7p1k0001cghxq2m4v8rz",
         "positionId": "cmt09x2e70001cghx1a5c7e9g",
-        "onChainLoanId": "7",
+        "onChainLoanId": "12",
         "txType": "BORROW",
-        "userAddress": "0xabc7f1093d5e26b804a1c3f78de025916b47c0d3",
-        "amount": "50000.0",
+        "userAddress": "0x4e1b2c93d07a5f68e3b9d15c02a7f4e6b8d31a90",
+        "amount": "15000.0",
+        "collateralTokenAddress": "0x4edb883598e5dbd5b78810b0d084e4311e33e596",
+        "collateralTokenSymbol": "NORD32",
+        "collateralDecimals": 18,
+        "collateralTokenName": "Nordwind Green Bond 2032",
+        "tokenAddress": "0x4edb883598e5dbd5b78810b0d084e4311e33e596",
         "txHash": "0x9f2c41d8b7e05a3164c2870fbd935e1a4c7802db6135ea9048f7c21b5d3ea41b",
         "details": null,
-        "timestamp": "2026-09-25T10:05:00.000Z",
+        "timestamp": "2026-10-20T10:05:00.000Z",
         "recordedByThisInstance": true
       }
     ],

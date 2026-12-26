@@ -12,6 +12,8 @@ No market exists yet, so there is no market access check. The token must be one 
 
 The preview stores nothing. Pass the same `mode`, `priceSource` and `borrowAssetAddress` the deployment will use, because each of them is part of the bundle. When the market will carry documents, send the same parameters as a JSON body to `POST /lending-external-securities-v2/api/markets/asset-data/preview` with the same `documents` array the deployment will carry: the documents are part of the bundle too. On a `FIXED` deployment pass the same `initialPrice` too: the bundle commits to the fixed price itself. The deployment response carries its own `assetData.contentHash`, so compare the two before the issuer signs.
 
+A credit desk with several collateral tokens has one bundle for all of them. Send the further tokens as `furtherCollateral` with the `POST` call. Each one needs an active import and a published profile, like the first.
+
 ## Query Parameters
 
 <ParamField query="collateralTokenAddress" type="string" required>
@@ -31,7 +33,11 @@ The preview stores nothing. Pass the same `mode`, `priceSource` and `borrowAsset
 </ParamField>
 
 <ParamField query="borrowAssetAddress" type="string">
-  Settlement token (stablecoin) of the planned market. Omit it to use the USDC address configured for this instance's network, which is also the deployment's default. When given, it must be a deployed ERC-20 contract with 6 to 18 decimals.
+  Settlement token (stablecoin) of the planned market. Omit it to use the network's default euro stablecoin, which is also the deployment's default. A network without one refuses the request with `BORROW_ASSET_REQUIRED`. When given, it must be a deployed ERC-20 contract with 6 to 18 decimals.
+</ParamField>
+
+<ParamField body="furtherCollateral" type="array">
+  `POST` only. The further collateral tokens the deployment will carry, each `{ tokenAddress }`. At most 31, and each token once.
 </ParamField>
 
 <ParamField body="documents" type="array">
@@ -54,6 +60,7 @@ A bundle this API builds follows schema `1.1.0` and has up to five members, or s
 | `profile` | The issuer's published profile, limited to `issuerName`, `jurisdiction`, `sector`, `description`, `isin`, `lei`, `website`, `ammAddress`, `reserveURI`, `prospectusURI` and `documents`, each document reduced to `name` and `uri` |
 | `documents` | Schema `1.2.0` and later. The market's documents, sorted by name, each `{ name, documentType, documentDate, visibility, contentHash, uri }`: `contentHash` is the SHA-256 of the file as 64 lower-case hex characters, `uri` is present for a public document only. Private files never enter the bundle, only their hash |
 | `instrument` | The token's [instrument record](/endpoints/tokenization/get-instrument) on this network: its string and true-or-false fields, dates as `YYYY-MM-DD`, its call and put schedules as dated entries, and its documents reduced to `docType`, `uri`, `contentHash`, `language`, `version` and `issuedAt`. Left out when the token has no record |
+| `furtherCollateral` | Present when the desk has further collateral tokens, under any schema version. One entry per token, sorted by token address, each with its own `token`, `profile` and `instrument` as above |
 
 The market's own address is not a member. The first attestation travels inside the transaction that creates that address, and the factory's own record binds the hash to the market.
 
@@ -69,6 +76,7 @@ The market's own address is not a member. The first attestation travels inside t
     <ResponseField name="bundle" type="object">The same bundle as an object, for display.</ResponseField>
     <ResponseField name="documents" type="array">The documents in the bundle, empty when none.</ResponseField>
     <ResponseField name="token" type="object">`address`, `name` and `symbol` of the imported token.</ResponseField>
+    <ResponseField name="furtherTokens" type="array">`address`, `name` and `symbol` of each further token. Present when `furtherCollateral` was sent.</ResponseField>
     <ResponseField name="factorySupport" type="boolean">`true`: the lending factory records asset data attestations. `null` when the factory could not be read.</ResponseField>
     <ResponseField name="fixedPrice" type="object">`FIXED` only. The price the bundle commits to: `priceWei`, `price`, `settlementSymbol`, `settlementDecimals`, and `perWholeToken`, `neverStale` and `markDownOnly`, each `true`, with a `note`.</ResponseField>
     <ResponseField name="fixedPriceCheck" type="object">`FIXED` only. The checks [Deploy Market](/endpoints/lending/deploy-market#fixed-price) runs on the price: `tokenCurrency` from the instrument record, `settlementCurrency`, `currencyKnown`, `currencyMatches`, `nominalPerUnit`, `redemptionPricePct` with `redemptionPricePctAssumed`, `expectedPrice` and `expectedPriceWei` (nominal times redemption percent over 100), `matchesNominal`, and the `formula`. A `null` comparison means the instrument record lacks the figure. The price checked is repeated as `priceWei` and `price`, with `settlementSymbol` and `perWholeToken`.</ResponseField>
@@ -78,12 +86,12 @@ The market's own address is not a member. The first attestation travels inside t
 
 <RequestExample>
 ```bash cURL
-curl "https://api.trusset.org/lending-external-securities-v2/api/markets/asset-data/preview?collateralTokenAddress=0x5b2e4c9a1d7f38e06b4a92c1f0d83e7a64c5b1d9&mode=FREEZE&priceSource=NAV" \
+curl "https://api.trusset.org/lending-external-securities-v2/api/markets/asset-data/preview?collateralTokenAddress=0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f&mode=FREEZE&priceSource=NAV" \
   -H "X-API-Key: trusset_your_key_here"
 ```
 ```typescript TypeScript
 const params = new URLSearchParams({
-  collateralTokenAddress: '0x5b2e4c9a1d7f38e06b4a92c1f0d83e7a64c5b1d9',
+  collateralTokenAddress: '0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f',
   mode: 'FREEZE',
   priceSource: 'NAV'
 });
@@ -102,47 +110,47 @@ console.log(`The deployment will attest ${data.contentHash}`);
 {
   "success": true,
   "data": {
-    "contentHash": "0x724c8f151f757f20e5fc2f01f67bdaaa281d6d866debc6db1f77464cd62c136a",
+    "contentHash": "0x7f15b2073a6aaa8c48f5488fe5d95db10c0a3a40f7397d81e175c2805c77a3bf",
     "schemaVersion": "1.1.0",
-    "canonicalJson": "{\"market\":{\"borrowAsset\":\"0x98ad0ca091552e23c564b41c74282e5343d03e8a\",\"chainId\":11155111,\"collateralMode\":\"FREEZE\",\"factory\":\"0xf1ad12f5698f58badd8a662acffccb067a2ddb8a\",\"family\":\"FUNGIBLE\",\"priceSource\":\"NAV\"},\"profile\":{\"documents\":[{\"name\":\"Annual report 2025\",\"uri\":\"https://acme-capital.example/nyf1/annual-report-2025.pdf\"}],\"isin\":\"DE000A0F5UF5\",\"issuerName\":\"ACME Capital AG\",\"jurisdiction\":\"DE\",\"prospectusURI\":\"https://acme-capital.example/nyf1/prospectus.pdf\",\"sector\":\"Real estate\",\"website\":\"https://acme-capital.example\"},\"schemaVersion\":\"1.1.0\",\"token\":{\"assetType\":\"REAL_ESTATE\",\"decimals\":18,\"framework\":\"erc3643\",\"name\":\"Nyala Fund I\",\"symbol\":\"NYF1\",\"tokenAddress\":\"0x5b2e4c9a1d7f38e06b4a92c1f0d83e7a64c5b1d9\",\"totalSupply\":\"250000.0\"}}",
+    "canonicalJson": "{\"market\":{\"borrowAsset\":\"0xb2144117a024963bf7fbcaad980602c4857fd91a\",\"chainId\":11155111,\"collateralMode\":\"FREEZE\",\"factory\":\"0xf1ad12f5698f58badd8a662acffccb067a2ddb8a\",\"family\":\"FUNGIBLE\",\"priceSource\":\"NAV\"},\"profile\":{\"documents\":[{\"name\":\"Annual report 2025\",\"uri\":\"https://acme-industrial.example/acme/annual-report-2025.pdf\"}],\"isin\":\"DE000A2YN900\",\"issuerName\":\"ACME Industrial AG\",\"jurisdiction\":\"DE\",\"prospectusURI\":\"https://acme-industrial.example/acme/prospectus.pdf\",\"sector\":\"Fixed income\",\"website\":\"https://acme-industrial.example\"},\"schemaVersion\":\"1.1.0\",\"token\":{\"assetType\":\"BOND\",\"decimals\":18,\"framework\":\"erc3643\",\"name\":\"ACME Industrial Bond 2031\",\"symbol\":\"ACME\",\"tokenAddress\":\"0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f\",\"totalSupply\":\"250000.0\"}}",
     "bundle": {
       "schemaVersion": "1.1.0",
       "market": {
         "chainId": 11155111,
         "factory": "0xf1ad12f5698f58badd8a662acffccb067a2ddb8a",
         "family": "FUNGIBLE",
-        "borrowAsset": "0x98ad0ca091552e23c564b41c74282e5343d03e8a",
+        "borrowAsset": "0xb2144117a024963bf7fbcaad980602c4857fd91a",
         "collateralMode": "FREEZE",
         "priceSource": "NAV"
       },
       "token": {
-        "tokenAddress": "0x5b2e4c9a1d7f38e06b4a92c1f0d83e7a64c5b1d9",
-        "name": "Nyala Fund I",
-        "symbol": "NYF1",
+        "tokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+        "name": "ACME Industrial Bond 2031",
+        "symbol": "ACME",
         "decimals": 18,
         "framework": "erc3643",
-        "assetType": "REAL_ESTATE",
+        "assetType": "BOND",
         "totalSupply": "250000.0"
       },
       "profile": {
-        "issuerName": "ACME Capital AG",
+        "issuerName": "ACME Industrial AG",
         "jurisdiction": "DE",
-        "sector": "Real estate",
-        "isin": "DE000A0F5UF5",
-        "website": "https://acme-capital.example",
-        "prospectusURI": "https://acme-capital.example/nyf1/prospectus.pdf",
+        "sector": "Fixed income",
+        "isin": "DE000A2YN900",
+        "website": "https://acme-industrial.example",
+        "prospectusURI": "https://acme-industrial.example/acme/prospectus.pdf",
         "documents": [
           {
             "name": "Annual report 2025",
-            "uri": "https://acme-capital.example/nyf1/annual-report-2025.pdf"
+            "uri": "https://acme-industrial.example/acme/annual-report-2025.pdf"
           }
         ]
       }
     },
     "token": {
-      "address": "0x5b2e4c9a1d7f38e06b4a92c1f0d83e7a64c5b1d9",
-      "name": "Nyala Fund I",
-      "symbol": "NYF1"
+      "address": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+      "name": "ACME Industrial Bond 2031",
+      "symbol": "ACME"
     },
     "factorySupport": true
   }
@@ -154,19 +162,19 @@ console.log(`The deployment will attest ${data.contentHash}`);
   "data": null,
   "error": {
     "code": "TOKEN_PROFILE_REQUIRED",
-    "message": "NYF1 has no published profile, so there is no asset data to attest and no market can be created against it. Open the token in Assets and fill in at least one field of its published profile, the overview this instance can always edit: the description, the issuer name, the sector, the website, the AMM contract or the reserve document (PUT /external-tokens/0x5b2e4c9a1d7f38e06b4a92c1f0d83e7a64c5b1d9/profile from the issuer app, or PUT /external-tokens/api/0x5b2e4c9a1d7f38e06b4a92c1f0d83e7a64c5b1d9/profile with an API key), then create the market: the issuer's own wallet attests that data inside the deployment signature. The instrument record with the identifiers, the jurisdiction and the offering documents is published by the token's controller only: by this instance when one of its verified wallets controls the token (PUT /instruments/0x5b2e4c9a1d7f38e06b4a92c1f0d83e7a64c5b1d9 from the issuer app, or PUT /instruments/api/0x5b2e4c9a1d7f38e06b4a92c1f0d83e7a64c5b1d9 with an API key), otherwise through the API with the controller's signature (POST /instruments/api/0x5b2e4c9a1d7f38e06b4a92c1f0d83e7a64c5b1d9/approval-request, then PUT /instruments/api/0x5b2e4c9a1d7f38e06b4a92c1f0d83e7a64c5b1d9 with issuerApproval). A record already published for the token is part of the asset data either way.",
+    "message": "ACME has no published profile, so there is no asset data to attest and no market can be created against it. Open the token in Assets and fill in at least one field of its published profile, the overview this instance can always edit: the description, the issuer name, the sector, the website, the AMM contract or the reserve document (PUT /external-tokens/0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f/profile from the issuer app, or PUT /external-tokens/api/0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f/profile with an API key), then create the market: the issuer's own wallet attests that data inside the deployment signature. The instrument record with the identifiers, the jurisdiction and the offering documents is published by the token's controller only: by this instance when one of its verified wallets controls the token (PUT /instruments/0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f from the issuer app, or PUT /instruments/api/0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f with an API key), otherwise through the API with the controller's signature (POST /instruments/api/0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f/approval-request, then PUT /instruments/api/0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f with issuerApproval). A record already published for the token is part of the asset data either way.",
     "details": {
       "field": "profile",
-      "tokenAddress": "0x5b2e4c9a1d7f38e06b4a92c1f0d83e7a64c5b1d9",
+      "tokenAddress": "0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
       "imported": true,
       "nextStep": "FILL_PROFILE",
       "overviewFields": ["description", "issuerName", "sector", "website", "ammAddress", "reserveURI"],
-      "editProfile": "/external-tokens/0x5b2e4c9a1d7f38e06b4a92c1f0d83e7a64c5b1d9/profile",
-      "instrumentRecord": "/instruments/0x5b2e4c9a1d7f38e06b4a92c1f0d83e7a64c5b1d9",
+      "editProfile": "/external-tokens/0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f/profile",
+      "instrumentRecord": "/instruments/0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
       "apiPaths": {
-        "editProfile": "/external-tokens/api/0x5b2e4c9a1d7f38e06b4a92c1f0d83e7a64c5b1d9/profile",
-        "instrumentRecord": "/instruments/api/0x5b2e4c9a1d7f38e06b4a92c1f0d83e7a64c5b1d9",
-        "instrumentApprovalRequest": "/instruments/api/0x5b2e4c9a1d7f38e06b4a92c1f0d83e7a64c5b1d9/approval-request"
+        "editProfile": "/external-tokens/api/0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f/profile",
+        "instrumentRecord": "/instruments/api/0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f",
+        "instrumentApprovalRequest": "/instruments/api/0x9f8c1d4b2e7a3056c1b8f4d29e0a7c3518b6d24f/approval-request"
       }
     }
   }
@@ -180,14 +188,16 @@ The asset data routes report a validation failure with the first failing rule as
 
 | Code | HTTP | Cause |
 |---|---|---|
-| `VALIDATION_ERROR` | `400` | `collateralTokenAddress` is missing or malformed, `mode` or `priceSource` is not an accepted value, `initialPrice` is not a decimal greater than zero with at most 18 decimal places, `borrowAssetAddress` is malformed |
+| `VALIDATION_ERROR` | `400` | `collateralTokenAddress` is missing or malformed, `mode` or `priceSource` is not an accepted value, `initialPrice` is not a decimal greater than zero with at most 18 decimal places, `borrowAssetAddress` is malformed, or `furtherCollateral` is not a list of at most 31 token addresses |
+| `BORROW_ASSET_REQUIRED` | `400` | `borrowAssetAddress` was left out and the network has no default euro stablecoin. Name the settlement token |
 | `INVALID_BORROW_ASSET` | `400` | `borrowAssetAddress` fails the address checksum |
 | `BORROW_ASSET_NOT_CONTRACT` | `400` | No contract is deployed at `borrowAssetAddress` |
 | `BORROW_ASSET_NOT_ERC20` | `400` | `borrowAssetAddress` does not answer `decimals` and `balanceOf` |
 | `BORROW_ASSET_DECIMALS_UNSUPPORTED` | `400` | The settlement token (stablecoin) has fewer than 6 or more than 18 decimals |
-| `INVALID_ASSET_DATA` | `400` | A stored token fact, profile field or instrument date cannot enter the bundle, for example an `ammAddress` that is not an address |
+| `COLLATERAL_NOT_ACCEPTED` | `400` | The settlement token was named as the first or a further collateral token. `details` carries `tokenAddress` and `reason: SETTLEMENT_TOKEN` |
+| `INVALID_ASSET_DATA` | `400` | A stored token fact, profile field or instrument date cannot enter the bundle, for example an `ammAddress` that is not an address, or one token was named twice |
 | `INVALID_INITIAL_PRICE` | `400` | `priceSource` is `FIXED` and `initialPrice` is missing, or carries more decimal places than the settlement token |
-| `TOKEN_PROFILE_REQUIRED` | `422` | The token is not imported and active on this instance, or its profile is empty. `details.imported` and `details.nextStep` (`IMPORT_TOKEN` or `FILL_PROFILE`) say which, and `details.apiPaths` names the routes to fix it with an API key |
+| `TOKEN_PROFILE_REQUIRED` | `422` | A collateral token is not imported and active on this instance, or its profile is empty. `details.imported` and `details.nextStep` (`IMPORT_TOKEN` or `FILL_PROFILE`) say which, and `details.apiPaths` names the routes to fix it with an API key |
 | `ASSET_DATA_PREVIEW_FAILED` | `500` | The preview could not be computed for a reason the service did not classify |
 | `VISIBILITY_REQUIRED` | `400` | A document entry chose neither `public` nor `private` |
 | `INVALID_MARKET_DOCUMENTS` | `400` | `documents` is not an array, holds more than 20 entries, repeats a name, or an entry carries a field other than `name`, `documentType`, `documentDate`, `visibility`, `contentHash` and `uri` |
